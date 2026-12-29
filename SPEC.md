@@ -108,7 +108,7 @@ Derived constants (floating-point precision stored/computed in `grid_math.py`):
   $$\text{grid\_height} = R \cdot h + (R - 1) \cdot g$$
   $$\text{grid\_top} = H - \text{margin\_bottom} - \text{grid\_height} = H \cdot s$$
 
-*(Verification example: For `P = 20`, `R = 7`, `s = 0.10`, `H = 4800`, `W = 76800`: `h ≈ 587.7551 px`, `w ≈ 881.6327 px`, `g ≈ 29.3878 px`, `C = 87` columns, `609` base cells, `grid_top = 480.0 px`.)*
+*(Verification example: For `P = 20`, `R = 7`, `s = 0.10`, `H = 4800`, `W = 76800`: `h ≈ 587.7551 px`, `w ≈ 881.6327 px`, `g ≈ 29.3878 px`, `C = 84` columns, `588` base cells, `grid_top = 480.0 px`.)*
 
 ### 3.3 Cell Indexing & Bounding Boxes
 - Rows are indexed `r ∈ [0, R - 1]` from **top (`0`) to bottom (`R - 1`)**.
@@ -305,7 +305,7 @@ A single `render_textbox(painter: QPainter, textbox: TextBox)` function in `rend
 ## 10. Verification & Testing Requirements
 
 The repository must include an automated `pytest` suite covering:
-1. **`test_grid_math.py`:** Verify `h`, `w`, `g`, `C`, `margin_left == margin_right`, `margin_bottom == g`, and `grid_top == H * s` across multiple `(P, R, s)` combinations (including `P=20, R=7, s=0.10` → `C=87`).
+1. **`test_grid_math.py`:** Verify `h`, `w`, `g`, `C`, `margin_left == margin_right`, `margin_bottom == g`, and `grid_top == H * s` across multiple `(P, R, s)` combinations (including `P=20, R=7, s=0.10` → `C=84`).
 2. **`test_traversal.py`:** Verify merge fill priority (top-left → down-diagonal → row-major), unmerge restoration, and multi-file drop bottom-to-top / left-to-right wrapping around merged cells and occupied cells.
 3. **`test_project_io.py`:** Verify JSON schema round-trip, atomic save, and SHA-256 duplicate filename handling on copy-in.
 4. **`test_export_seam.py`:** Render a 2-panel test project with a merged cell and a text box straddling `x = 3840`; verify that the rightmost column of `1.mp4` and the leftmost column of `2.mp4` are continuous with a single un-sliced reference render.
