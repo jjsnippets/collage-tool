@@ -318,9 +318,26 @@ def test_background_command(project, stack):
     assert project.background_hex == "#112233"
     assert commands.do_set_background(stack, project, "#112233") is False
     stack.undo()
-    assert project.background_hex == "#000000"
+    assert project.background_hex == "#0D0F14"
     stack.redo()
     assert project.background_hex == "#112233"
+
+
+def test_swap_to_empty_cell_removes_emptied_source_cell(project, stack):
+    metrics = compute_grid(project.pages, project.rows, project.header_reserve)
+    pushed = commands.do_swap_regions(stack, project, metrics, 0, 0, 2, 2)
+    assert pushed is True
+    # The source cell moved to (2, 2); its old slot is truly empty again (no
+    # orphan Cell left behind to suppress empty-cell outlines).
+    assert (0, 0) not in project.cells
+    assert project.cells[(2, 2)].media == "assets/a.png"
+    assert project.cells[(2, 2)].media_type == "image"
+    stack.undo()
+    assert project.cells[(0, 0)].media == "assets/a.png"
+    assert (2, 2) not in project.cells
+    stack.redo()
+    assert (0, 0) not in project.cells
+    assert project.cells[(2, 2)].media == "assets/a.png"
 
 
 def test_long_undo_redo_sequence_roundtrips(project, stack):

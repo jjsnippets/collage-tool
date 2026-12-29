@@ -25,7 +25,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QDialog  # noqa: E402
 
 from collage_tool.core import models, project_io  # noqa: E402
-from collage_tool.core.grid_math import compute_grid  # noqa: E402
+from collage_tool.core.grid_math import cell_rect, compute_grid  # noqa: E402
 from collage_tool.core.models import Cell, Project  # noqa: E402
 from collage_tool.media import importer  # noqa: E402
 from collage_tool.rendering.exporter import ExportOptions  # noqa: E402
@@ -164,6 +164,7 @@ def _select_cell(win: MainWindow, r: int, c: int) -> None:
 
 def test_startup_dialog_preview_metrics_and_create(ui_app, tmp_path):
     dialog = StartupDialog()
+    assert dialog.bg_edit.text() == "#0D0F14"
     dialog.pages_spin.setValue(20)
     dialog.rows_spin.setValue(7)
     dialog.header_spin.setValue(10)
@@ -251,6 +252,18 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
     view_pixmap = win.canvas.viewport().grab()
     assert not view_pixmap.isNull()
     assert view_pixmap.width() > 100 and view_pixmap.height() > 100
+    view_image = view_pixmap.toImage()
+    # The pasteboard outside the canvas differs from the project background,
+    # which is itself painted inside the page area (here #000000 from fixture).
+    corner_rgb = view_image.pixelColor(2, 2).getRgb()[:3]
+    assert corner_rgb == (0x22, 0x25, 0x2C)
+    empty_rect = cell_rect(metrics, 2, 0)
+    empty_view = win.canvas.mapFromScene(
+        QPointF(empty_rect.center_x, empty_rect.center_y)
+    )
+    assert win.canvas.viewport().rect().contains(empty_view)
+    canvas_rgb = view_image.pixelColor(empty_view).getRgb()[:3]
+    assert canvas_rgb == (0, 0, 0)
 
     # Selecting the populated cell updates inspector and actions.
     _select_cell(win, 0, 0)
@@ -731,6 +744,14 @@ def test_export_dialog_runs_and_reports_progress(ui_app, window, tmp_path):
     dialog = ExportDialog(
         win.project, win.project_dir, out_dir, options=options, parent=win, auto_start=False
     )
+    # Every page is selected by default; the user can narrow the export set.
+    assert dialog.selected_pages() == [0, 1]
+    assert dialog.selection_label.text() == "2 of 2 selected"
+    assert "2 pages" in dialog.heading_label.text()
+    dialog.select_pages([1])
+    assert dialog.selected_pages() == [1]
+    assert dialog.selection_label.text() == "1 of 2 selected"
+    assert "1 page" in dialog.heading_label.text()
     dialog.start_export()
     deadline = time.time() + EXPORT_TIMEOUT_SECONDS
     while not dialog._finished and time.time() < deadline:
@@ -741,10 +762,38 @@ def test_export_dialog_runs_and_reports_progress(ui_app, window, tmp_path):
     assert dialog._finished, "export dialog did not finish in time"
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert dialog.progress_bar.value() == dialog.progress_bar.maximum()
-    assert dialog.progress_bar.maximum() == win.project.pages * EXPORT_FRAME_COUNT
-    assert (out_dir / "1.mp4").is_file()
+    assert dialog.progress_bar.maximum() == EXPORT_FRAME_COUNT
+    assert not (out_dir / "1.mp4").exists()
     assert (out_dir / "2.mp4").is_file()
-    assert len(dialog.written_files) == 2
+    assert dialog.written_files == [out_dir / "2.mp4"]
+    assert "1 page" in dialog.status_label.text()
+    dialog.close()
+
+
+def test_export_dialog_page_selection_controls(ui_app, window, tmp_path):
+    win = window
+    out_dir = tmp_path / "selection_out"
+    dialog = ExportDialog(
+        win.project, win.project_dir, out_dir, parent=win, auto_start=False
+    )
+    items = [dialog.page_list.item(i) for i in range(dialog.page_list.count())]
+    assert [item.text() for item in items] == ["Page 1", "Page 2"]
+    assert dialog.selected_pages() == [0, 1]
+    assert dialog.export_btn.isEnabled()
+    assert "All pages are selected by default" in dialog.status_label.text()
+
+    dialog.select_pages([])
+    assert dialog.selected_pages() == []
+    assert not dialog.export_btn.isEnabled()
+    assert "Select at least one page" in dialog.status_label.text()
+    dialog._select_all()
+    assert dialog.selected_pages() == [0, 1]
+    dialog._select_none()
+    assert dialog.selected_pages() == []
+    items[1].setCheckState(Qt.CheckState.Checked)
+    assert dialog.selected_pages() == [1]
+    assert dialog.export_btn.isEnabled()
+    assert dialog.selection_label.text() == "1 of 2 selected"
     dialog.close()
 
 
@@ -766,3 +815,137 @@ def test_describe_asset_image_and_video(tmp_path):
     missing_asset = importer.describe_asset(tmp_path, "does_not_exist.png")
     assert missing_asset.media_type == "image"
     assert missing_asset.width == 0
+
+
+def test_canvas_pasteboard_free_pan_zoom_and_page_sync(ui_app, window):
+    win = window
+    canvas = win.canvas
+    metrics = canvas.metrics
+    rect = canvas.sceneRect()
+    assert rect.left() == pytest.approx(-2.0 * metrics.panel_width)
+    assert rect.top() == pytest.approx(-2.0 * metrics.panel_height)
+    assert rect.right() == pytest.approx(metrics.width + 2.0 * metrics.panel_width)
+    assert rect.bottom() == pytest.approx(metrics.height + 2.0 * metrics.panel_height)
+
+    # Fit-all sees both pages; jumping to the last page can still center it,
+    # so the page combo and the viewport agree on Page 2 (not Page 1).
+    canvas.fit_all()
+    ui_app.processEvents()
+    canvas.jump_to_page(1)
+    ui_app.processEvents()
+    assert canvas.current_page() == 1
+    assert win.page_combo.currentIndex() == 1
+    assert "Page 2/2" in win.info_label.text()
+
+    # Zoom out and pan into the pasteboard outside the left/top canvas edges.
+    for _ in range(3):
+        canvas.zoom_out()
+        ui_app.processEvents()
+    canvas.horizontalScrollBar().setValue(canvas.horizontalScrollBar().minimum())
+    canvas.verticalScrollBar().setValue(canvas.verticalScrollBar().minimum())
+    ui_app.processEvents()
+    center = canvas.mapToScene(canvas.viewport().rect().center())
+    assert center.x() < 0.0 or center.y() < 0.0
+
+    # Rendering at a compact zoom (compact page labels) still succeeds.
+    for _ in range(8):
+        canvas.zoom_out()
+        ui_app.processEvents()
+    assert not canvas.viewport().grab().isNull()
+    canvas.fit_page(1)
+    ui_app.processEvents()
+    assert canvas.current_page() == 1
+    assert win.page_combo.currentIndex() == 1
+
+
+def test_merged_region_selection_highlights_whole_region(ui_app, window):
+    win = window
+    canvas = win.canvas
+    _select_cell(win, 1, 0)
+    canvas.selected_cells = {(1, 0), (1, 1)}
+    canvas._notify_selection_changed()
+    win.merge_selection()
+    ui_app.processEvents()
+    assert len(win.project.merged_regions) == 1
+    merged = win.project.merged_regions[0]
+
+    # Select only one base cell of the merged region; it still maps to the
+    # whole merged bounding box for selection drawing.
+    canvas.clear_selection()
+    ui_app.processEvents()
+    before = canvas.viewport().grab().toImage()
+    _select_cell(win, 1, 0)
+    ui_app.processEvents()
+    touched = canvas._selected_region_bounds()
+    assert touched == {(merged.r0, merged.c0, merged.r1, merged.c1)}
+
+    metrics = canvas.metrics
+    other_cell = cell_rect(metrics, 1, 1)
+    view_point = canvas.mapFromScene(
+        QPointF(other_cell.center_x, other_cell.center_y)
+    )
+    after = canvas.viewport().grab().toImage()
+    assert before.pixelColor(view_point) != after.pixelColor(view_point)
+
+
+def test_save_cleans_unused_assets_and_protects_undo(ui_app, window):
+    win = window
+    orphan_rel = "assets/orphan.png"
+    orphan_path = win.project_dir / orphan_rel
+    orphan_path.write_bytes(b"orphan")
+    win.project.assets[orphan_rel] = models.MediaAsset(
+        path=orphan_rel, media_type="image", width=10, height=10
+    )
+    assert win.save_now(silent=True) is True
+    assert not orphan_path.exists()
+    assert orphan_rel not in win.project.assets
+
+    # A removed media file stays available while the undo history references it.
+    original_rel = win.project.cells[(0, 0)].media
+    original_path = win.project_dir / original_rel
+    assert original_path.is_file()
+    _select_cell(win, 0, 0)
+    win.clear_selected_cells()
+    ui_app.processEvents()
+    assert (0, 0) not in win.project.cells
+    assert win.save_now(silent=True) is True
+    assert original_path.is_file()  # protected for undo
+    assert original_rel in win.project.assets
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.cells[(0, 0)].media == original_rel
+
+    # Once undo history is discarded, the next save removes the orphan file.
+    _select_cell(win, 0, 0)
+    win.clear_selected_cells()
+    win.undo_stack.clear()
+    assert win.save_now(silent=True) is True
+    assert not original_path.exists()
+    assert original_rel not in win.project.assets
+
+
+def test_failed_save_keeps_unused_assets_on_disk(ui_app, window, monkeypatch):
+    win = window
+    orphan_rel = "assets/orphan.png"
+    orphan_path = win.project_dir / orphan_rel
+    orphan_path.write_bytes(b"orphan")
+    win.project.assets[orphan_rel] = models.MediaAsset(
+        path=orphan_rel, media_type="image", width=10, height=10
+    )
+
+    def fail_save(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+
+    monkeypatch.setattr(project_io, "save_project", fail_save)
+    assert win.save_now(silent=True) is False
+    assert orphan_path.is_file()
+    assert orphan_rel in win.project.assets
+
+
+def test_app_icon_is_loaded(ui_app):
+    from collage_tool.main import APP_ICON_PATH
+
+    assert APP_ICON_PATH.is_file()
+    assert APP_ICON_PATH.parent.name == "resources"
+    assert not ui_app.windowIcon().isNull()
+    assert not ui_app.windowIcon().pixmap(64, 64).isNull()

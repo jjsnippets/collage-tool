@@ -279,3 +279,65 @@ def test_media_type_helpers() -> None:
     assert models.media_type_for_path("assets/a.mp4") == "video"
     assert models.media_type_for_path("assets/a.MOV") == "video"
     assert models.media_type_for_path("assets/a.jpeg") == "image"
+
+
+# ---------------------------------------------------------------------------
+# Asset cleanup
+# ---------------------------------------------------------------------------
+
+
+def test_referenced_assets_and_state_scanner() -> None:
+    project = sample_project()
+    expected = {"assets/photo.jpg", "assets/clip.mp4", "assets/wide.png"}
+    assert project_io.referenced_assets(project) == expected
+    assert project_io.referenced_assets_from_state(project.to_dict()) == expected
+    assert project_io.referenced_assets_from_state(None) == set()
+
+
+def test_cleanup_unused_assets_removes_orphans_and_protects_keep(tmp_path: Path) -> None:
+    project = sample_project()
+    assets = tmp_path / "assets"
+    (assets / "sub").mkdir(parents=True)
+    for rel in (
+        "assets/photo.jpg",
+        "assets/clip.mp4",
+        "assets/wide.png",
+        "assets/orphan.png",
+        "assets/stray.tmp",
+        "assets/protected.png",
+        "assets/sub/extra.png",
+    ):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"data")
+    project.assets["assets/orphan.png"] = MediaAsset(
+        path="assets/orphan.png", media_type="image", width=10, height=10
+    )
+    project.assets["assets/protected.png"] = MediaAsset(
+        path="assets/protected.png", media_type="image", width=10, height=10
+    )
+
+    removed = project_io.cleanup_unused_assets(
+        project, tmp_path, keep=("assets/protected.png",)
+    )
+    assert removed == [
+        "assets/orphan.png",
+        "assets/stray.tmp",
+        "assets/sub/extra.png",
+    ]
+    for rel in ("assets/photo.jpg", "assets/clip.mp4", "assets/wide.png"):
+        assert (tmp_path / rel).is_file()
+    # Files kept for undo remain on disk with their metadata intact.
+    assert (tmp_path / "assets/protected.png").is_file()
+    assert "assets/protected.png" in project.assets
+    # Removed asset metadata is pruned from the live project.
+    assert "assets/orphan.png" not in project.assets
+    assert not (tmp_path / "assets/orphan.png").exists()
+    assert not (tmp_path / "assets/stray.tmp").exists()
+    assert not (tmp_path / "assets/sub/extra.png").exists()
+
+    # A second cleanup with no keep set removes the once-protected file.
+    removed_again = project_io.cleanup_unused_assets(project, tmp_path)
+    assert removed_again == ["assets/protected.png"]
+    assert "assets/protected.png" not in project.assets
+    assert not (tmp_path / "assets/protected.png").exists()

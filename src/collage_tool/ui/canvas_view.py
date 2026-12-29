@@ -69,6 +69,25 @@ MAX_VIEW_SCALE = 4.0
 CLICK_ZOOM_STEP = 1.25
 THUMB_CACHE_SIZE = 256
 
+# Pasteboard / canvas presentation.
+PASTEBOARD_COLOR = QColor("#22252C")
+CANVAS_BORDER_COLOR = QColor("#7A869A")
+CANVAS_BORDER_WIDTH = 1.5
+SCENE_PAD_PAGES_X = 2.0
+SCENE_PAD_PAGES_Y = 2.0
+FIT_MARGIN_PX = 12.0
+PAGE_GUIDE_BLEED_PX = 24.0
+PAGE_LABEL_TOP_BAND_PX = 36.0
+PAGE_LABEL_HEIGHT_PX = 20.0
+PAGE_LABEL_PAD_X = 8.0
+PAGE_LABEL_GAP_PX = 6.0
+PAGE_LABEL_FONT_PX = 11
+PAGE_LABEL_COMPACT_WIDTH_PX = 96.0
+PAGE_LABEL_MIN_PAGE_WIDTH_PX = 28.0
+PAGE_LABEL_BG = QColor(35, 39, 48, 230)
+PAGE_LABEL_BORDER = QColor(255, 255, 255, 45)
+PAGE_LABEL_TEXT = QColor("#C8CFDB")
+
 Box = tuple[int, int, int, int]
 
 
@@ -203,7 +222,7 @@ class CanvasView(QGraphicsView):
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setBackgroundBrush(QBrush(QColor("#141414")))
+        self.setBackgroundBrush(QBrush(PASTEBOARD_COLOR))
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -232,6 +251,7 @@ class CanvasView(QGraphicsView):
         self.on_begin_crop: Callable[[Box], None] | None = None
         self.on_crop_preview: Callable[[float, float, float], None] | None = None
         self.on_commit_crop: Callable[[], None] | None = None
+        self.on_view_changed: Callable[[], None] | None = None
 
         self._region_items: dict[Box, RegionItem] = {}
         self._text_items: dict[str, TextBoxItem] = {}
@@ -260,6 +280,11 @@ class CanvasView(QGraphicsView):
         self._text_guides: list[tuple[str, float]] = []
         self._space_down = False
 
+        self.horizontalScrollBar().valueChanged.connect(self._on_scroll_changed)
+        self.horizontalScrollBar().rangeChanged.connect(
+            self._on_scroll_range_changed
+        )
+
     # -- context ---------------------------------------------------------
 
     def set_context(
@@ -286,7 +311,7 @@ class CanvasView(QGraphicsView):
         self.selected_text_id = None
         self.crop_key = None
         self._mode = None
-        self._scene.setSceneRect(0.0, 0.0, self.metrics.width, self.metrics.height)
+        self._scene.setSceneRect(self._padded_scene_rect())
         self.sync_from_project()
         self.fit_page(0)
         self._notify_selection_changed()
@@ -299,8 +324,7 @@ class CanvasView(QGraphicsView):
         self.metrics = compute_grid(
             self.project.pages, self.project.rows, self.project.header_reserve
         )
-        self._scene.setSceneRect(0.0, 0.0, self.metrics.width, self.metrics.height)
-        self._scene.setBackgroundBrush(QColor(self.project.background_hex))
+        self._scene.setSceneRect(self._padded_scene_rect())
 
         desired: dict[Box, tuple[Cell | MergedRegion, Rect]] = {}
         for region in render.iter_media_regions(self.project):
@@ -446,6 +470,35 @@ class CanvasView(QGraphicsView):
 
     # -- geometry helpers -------------------------------------------------
 
+    def _padded_scene_rect(self) -> QRectF:
+        m = self.metrics
+        if m is None:
+            return QRectF()
+        pad_x = max(1.0, float(m.panel_width)) * SCENE_PAD_PAGES_X
+        pad_y = max(1.0, float(m.panel_height)) * SCENE_PAD_PAGES_Y
+        return QRectF(
+            -pad_x,
+            -pad_y,
+            float(m.width) + 2.0 * pad_x,
+            float(m.height) + 2.0 * pad_y,
+        )
+
+    def _after_view_change(self) -> None:
+        self.viewport().update()
+        if self.on_view_changed is not None:
+            self.on_view_changed()
+
+    def _on_scroll_changed(self, _value: int) -> None:
+        self._after_view_change()
+
+    def _on_scroll_range_changed(self, _minimum: int, _maximum: int) -> None:
+        self._after_view_change()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        if self.project is not None and self.metrics is not None:
+            self._after_view_change()
+
     def _to_scene(self, view_pos: QPointF) -> QPointF:
         inverted, ok = self.viewportTransform().inverted()
         if ok:
@@ -542,25 +595,49 @@ class CanvasView(QGraphicsView):
 
     # -- view navigation --------------------------------------------------
 
+    def _fit_rect(self, rect: QRectF, top_band_px: float = 0.0) -> None:
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        avail_w = max(1.0, vw - 2.0 * FIT_MARGIN_PX)
+        avail_h = max(1.0, vh - 2.0 * FIT_MARGIN_PX - top_band_px)
+        scale = min(
+            avail_w / max(rect.width(), 1e-6),
+            avail_h / max(rect.height(), 1e-6),
+        )
+        scale = max(MIN_VIEW_SCALE, min(MAX_VIEW_SCALE, scale))
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        try:
+            self.resetTransform()
+            self.scale(scale, scale)
+            center = rect.center()
+            # Leave room above the canvas for the page labels.
+            self.centerOn(
+                center.x(),
+                center.y() - top_band_px / (2.0 * scale),
+            )
+        finally:
+            self.setTransformationAnchor(
+                QGraphicsView.ViewportAnchor.AnchorUnderMouse
+            )
+        self._after_view_change()
+
     def fit_page(self, page_index: int = 0) -> None:
         if self.project is None or self.metrics is None:
             return
         idx = max(0, min(self.metrics.pages - 1, int(page_index)))
         x0, x1 = page_bounds(self.metrics, idx)
-        self.fitInView(
+        self._fit_rect(
             QRectF(x0, 0.0, x1 - x0, self.metrics.height),
-            Qt.AspectRatioMode.KeepAspectRatio,
+            top_band_px=PAGE_LABEL_TOP_BAND_PX,
         )
-        self._clamp_zoom()
 
     def fit_all(self) -> None:
         if self.project is None or self.metrics is None:
             return
-        self.fitInView(
+        self._fit_rect(
             QRectF(0.0, 0.0, self.metrics.width, self.metrics.height),
-            Qt.AspectRatioMode.KeepAspectRatio,
+            top_band_px=PAGE_LABEL_TOP_BAND_PX,
         )
-        self._clamp_zoom()
 
     def _zoom_by(self, factor: float) -> None:
         if self.project is None:
@@ -572,6 +649,7 @@ class CanvasView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.scale(new_scale / scale, new_scale / scale)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self._after_view_change()
 
     def _clamp_zoom(self) -> None:
         scale = self._view_scale()
@@ -591,6 +669,7 @@ class CanvasView(QGraphicsView):
         idx = max(0, min(self.metrics.pages - 1, int(page_index)))
         x0, x1 = page_bounds(self.metrics, idx)
         self.centerOn((x0 + x1) / 2.0, self.metrics.height / 2.0)
+        self._after_view_change()
 
     def current_page(self) -> int:
         if self.project is None or self.metrics is None:
@@ -1035,6 +1114,7 @@ class CanvasView(QGraphicsView):
             return
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.scale(factor, factor)
+        self._after_view_change()
         self._status(f"Zoom {self.zoom_percent()}%")
         event.accept()
 
@@ -1298,6 +1378,20 @@ class CanvasView(QGraphicsView):
 
     # -- foreground overlay ------------------------------------------------------
 
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(rect, PASTEBOARD_COLOR)
+        if self.project is not None and self.metrics is not None:
+            m = self.metrics
+            background = QColor(self.project.background_hex)
+            if not background.isValid():
+                background = QColor("#0D0F14")
+            painter.fillRect(
+                QRectF(0.0, 0.0, float(m.width), float(m.height)), background
+            )
+        painter.restore()
+
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
         super().drawForeground(painter, rect)
         if self.project is None or self.metrics is None:
@@ -1306,6 +1400,7 @@ class CanvasView(QGraphicsView):
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self._draw_canvas_border(painter)
             if self.show_empty_outlines:
                 self._draw_empty_outlines(painter, rect)
             if self.show_page_guides:
@@ -1316,6 +1411,66 @@ class CanvasView(QGraphicsView):
             self._draw_text_selection(painter)
             self._draw_rubber(painter)
             self._draw_snap_guides(painter, rect)
+            self._draw_page_labels(painter)
+        finally:
+            painter.restore()
+
+    def _draw_canvas_border(self, painter: QPainter) -> None:
+        m = self.metrics
+        assert m is not None
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(_cosmetic_pen(CANVAS_BORDER_COLOR, CANVAS_BORDER_WIDTH))
+        painter.drawRect(QRectF(0.0, 0.0, float(m.width), float(m.height)))
+
+    def _draw_page_labels(self, painter: QPainter) -> None:
+        m = self.metrics
+        assert m is not None
+        scale = self._view_scale()
+        page_screen_width = float(m.panel_width) * scale
+        compact = page_screen_width < PAGE_LABEL_COMPACT_WIDTH_PX
+        show_all = page_screen_width >= PAGE_LABEL_MIN_PAGE_WIDTH_PX
+        current = self.current_page()
+        font = QFont()
+        font.setPixelSize(PAGE_LABEL_FONT_PX)
+        font.setBold(True)
+        painter.save()
+        try:
+            painter.resetTransform()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            vp_rect = self.viewport().rect()
+            for k in range(m.pages):
+                selected = k == current
+                if not show_all and not selected:
+                    continue
+                x0, _x1 = page_bounds(m, k)
+                top_view = self.mapFromScene(QPointF(x0, 0.0))
+                text = f"{k + 1}" if compact else f"Page {k + 1}"
+                width = fm.horizontalAdvance(text) + 2.0 * PAGE_LABEL_PAD_X
+                left = float(top_view.x()) + 2.0
+                bottom = float(top_view.y()) - PAGE_LABEL_GAP_PX
+                box = QRectF(left, bottom - PAGE_LABEL_HEIGHT_PX, width, PAGE_LABEL_HEIGHT_PX)
+                if box.right() < 0 or box.left() > vp_rect.width():
+                    continue
+                if box.bottom() < 0 or box.top() > vp_rect.height():
+                    continue
+                if selected:
+                    bg = QColor(SELECTION_COLOR)
+                    bg.setAlpha(235)
+                    border = QColor("#C9E6FF")
+                    fg = QColor("#FFFFFF")
+                else:
+                    bg = QColor(PAGE_LABEL_BG)
+                    border = QColor(PAGE_LABEL_BORDER)
+                    fg = QColor(PAGE_LABEL_TEXT)
+                pen = QPen(border)
+                pen.setWidthF(1.0)
+                painter.setPen(pen)
+                painter.setBrush(bg)
+                painter.drawRoundedRect(box, 4.0, 4.0)
+                painter.setPen(fg)
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
         finally:
             painter.restore()
 
@@ -1339,7 +1494,8 @@ class CanvasView(QGraphicsView):
                     painter.drawRect(_rectf(bounds_rect))
         painter.setPen(pen)
         for r, c in self._visible_cells(rect):
-            if (r, c) in self.project.cells or (r, c) in merged_cells:
+            cell = self.project.cells.get((r, c))
+            if (cell is not None and cell.media is not None) or (r, c) in merged_cells:
                 continue
             painter.drawRect(_rectf(cell_rect(m, r, c)))
 
@@ -1350,33 +1506,44 @@ class CanvasView(QGraphicsView):
             return
         pen = _cosmetic_pen(PAGE_GUIDE_COLOR, 1.2, Qt.PenStyle.DashLine)
         painter.setPen(pen)
+        bleed = PAGE_GUIDE_BLEED_PX / self._view_scale()
+        y0 = -bleed
+        y1 = float(m.height) + bleed
         k0 = max(1, int(math.floor(rect.left() / m.panel_width)))
         k1 = min(m.pages - 1, int(math.floor(rect.right() / m.panel_width)) + 1)
         for k in range(k0, k1 + 1):
-            x = k * m.panel_width
-            painter.drawLine(QPointF(x, 0.0), QPointF(x, m.height))
+            x = float(k) * m.panel_width
+            painter.drawLine(QPointF(x, y0), QPointF(x, y1))
+
+    def _selected_region_bounds(self) -> set[Box]:
+        m = self.metrics
+        if m is None or self.project is None:
+            return set()
+        touched: set[Box] = set()
+        for r, c in self.selected_cells:
+            if 0 <= r < m.rows and 0 <= c < m.columns:
+                touched.add(self._region_bounds_for_cell(r, c))
+        return touched
 
     def _draw_selection(self, painter: QPainter) -> None:
         m = self.metrics
         assert m is not None and self.project is not None
         if not self.selected_cells:
             return
+        touched = self._selected_region_bounds()
         fill = QColor(SELECTION_COLOR)
         fill.setAlpha(60)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
-        touched: set[Box] = set()
-        for r, c in self.selected_cells:
-            if 0 <= r < m.rows and 0 <= c < m.columns:
-                painter.drawRect(_rectf(cell_rect(m, r, c)))
-                touched.add(self._region_bounds_for_cell(r, c))
+        for bounds in touched:
+            painter.drawRect(_rectf(region_rect(m, *bounds)))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(_cosmetic_pen(SELECTION_COLOR, 2.0))
         for bounds in touched:
             painter.drawRect(_rectf(region_rect(m, *bounds)))
         # When the selection forms a full rectangle, outline its bounding box.
         box = models.normalize_selection(self.project, list(self.selected_cells))
-        if box is not None:
+        if box is not None and (len(touched) > 1 or box not in touched):
             painter.setPen(_cosmetic_pen(SELECTION_COLOR, 2.4))
             painter.drawRect(_rectf(region_rect(m, *box)))
 

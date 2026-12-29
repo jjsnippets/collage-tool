@@ -47,7 +47,7 @@ from .startup_dialog import (
 
 AUTOSAVE_INTERVAL_MS = 30_000
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-DEFAULT_CANVAS_BACKGROUND = "#000000"
+DEFAULT_CANVAS_BACKGROUND = "#0D0F14"
 MEDIA_FILE_FILTER = (
     "Supported Media (*.jpg *.jpeg *.png *.heic *.heif *.webp *.bmp "
     "*.mp4 *.mov *.m4v);;Images (*.jpg *.jpeg *.png *.heic *.heif *.webp *.bmp);;"
@@ -139,10 +139,8 @@ class MainWindow(QMainWindow):
         self.canvas.on_begin_crop = self._on_begin_crop
         self.canvas.on_crop_preview = self._on_crop_preview
         self.canvas.on_commit_crop = self.commit_crop_edit
+        self.canvas.on_view_changed = self._on_canvas_view_changed
 
-        self.canvas.horizontalScrollBar().valueChanged.connect(
-            self._on_canvas_scrolled
-        )
         self.canvas.viewport().setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
@@ -415,21 +413,47 @@ class MainWindow(QMainWindow):
         if self.save_now(silent=True):
             self._set_status(f"Auto-saved {time.strftime('%H:%M:%S')}")
 
+    def _undo_protected_assets(self) -> set[str]:
+        """Media paths still reachable through active undo/redo history."""
+        keep: set[str] = set()
+        for index in range(self.undo_stack.count()):
+            command = self.undo_stack.command(index)
+            for state in (
+                getattr(command, "before", None),
+                getattr(command, "after", None),
+            ):
+                keep |= project_io.referenced_assets_from_state(state)
+        return keep
+
     def save_now(self, silent: bool = False) -> bool:
         if self._crop_tx_before is not None:
             self.commit_crop_edit()
+        assets_before = dict(self.project.assets)
+        keep = self._undo_protected_assets()
+        removed: list[str] = []
         try:
+            _changed, keep_set = project_io.prune_unused_asset_metadata(
+                self.project, keep
+            )
             project_io.save_project(self.project, self.project_dir)
         except (project_io.ProjectIOError, OSError) as exc:
+            self.project.assets = assets_before
             self._set_status(f"Save failed: {exc}")
             if not silent:
                 QMessageBox.critical(self, "Save Failed", str(exc))
             return False
+        # Delete files only after the project JSON was atomically replaced, so
+        # a failed save never leaves the old project referencing missing media.
+        removed = project_io.delete_unused_asset_files(self.project_dir, keep_set)
         self._dirty = False
         self._autosave_timer.stop()
         self._update_title()
         if not silent:
-            self._set_status(f"Saved {time.strftime('%H:%M:%S')}")
+            message = f"Saved {time.strftime('%H:%M:%S')}"
+            if removed:
+                noun = "asset" if len(removed) == 1 else "assets"
+                message += f" — cleaned {len(removed)} unused {noun}"
+            self._set_status(message)
         return True
 
     # ------------------------------------------------------------ callbacks
@@ -511,6 +535,9 @@ class MainWindow(QMainWindow):
         self._sync_page_combo()
 
     def _on_canvas_scrolled(self, _value: int) -> None:
+        self._sync_page_combo()
+
+    def _on_canvas_view_changed(self) -> None:
         self._sync_page_combo()
 
     def _sync_page_combo(self) -> None:
@@ -1007,11 +1034,14 @@ class MainWindow(QMainWindow):
                 self, "Export Failed", f"Could not create output folder:\n{exc}"
             )
             return
-        dialog = ExportDialog(self.project, self.project_dir, out_dir, parent=self)
+        dialog = ExportDialog(
+            self.project, self.project_dir, out_dir, parent=self, auto_start=False
+        )
         dialog.exec()
         if dialog.result() == QDialog.DialogCode.Accepted:
             count = len(dialog.written_files) or self.project.pages
-            self._set_status(f"Exported {count} panel(s) to {out_dir}")
+            noun = "page" if count == 1 else "pages"
+            self._set_status(f"Exported {count} {noun} to {out_dir}")
 
     # --------------------------------------------------------------- misc
 
@@ -1020,9 +1050,10 @@ class MainWindow(QMainWindow):
             self,
             "About Collage Tool",
             "<b>Collage Tool</b><br>"
-            "Panoramic collage editor and 4K per-panel MP4 exporter.<br>"
+            "Panoramic collage editor and 4K per-page MP4 exporter.<br>"
             "Drag media onto the grid, double-click a cell to crop, "
-            "merge cells, add styled text boxes, then export P × 5 s panels.",
+            "merge cells, add styled text boxes, then export selected pages "
+            "(P × 5 s by default).",
         )
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -1034,7 +1065,9 @@ class MainWindow(QMainWindow):
     def _initial_fit(self) -> None:
         if self.canvas.project is None:
             return
-        self.canvas.fit_page(self.canvas.current_page())
+        # The pre-show fit runs at a placeholder viewport size; once the real
+        # layout settles, always anchor the first view at Page 1.
+        self.canvas.fit_page(0)
         self._sync_page_combo()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -1045,4 +1078,15 @@ class MainWindow(QMainWindow):
             self.commit_crop_edit()
         if self._dirty:
             self.save_now(silent=True)
+        # The undo stack is discarded with the window, so assets that were
+        # only kept for undo/redo can now be cleaned from the project folder.
+        try:
+            changed, keep_set = project_io.prune_unused_asset_metadata(
+                self.project, keep=()
+            )
+            if changed:
+                project_io.save_project(self.project, self.project_dir)
+            project_io.delete_unused_asset_files(self.project_dir, keep_set)
+        except (project_io.ProjectIOError, OSError):
+            pass
         event.accept()

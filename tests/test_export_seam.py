@@ -532,3 +532,40 @@ def _cell0_sample_region(metrics) -> tuple[slice, slice]:
     y1 = int(rect.bottom) - inset
     assert 0 <= x0 < x1 <= PANEL_W and 0 <= y0 < y1 <= PANEL_H
     return slice(y0, y1), slice(x0, x1)
+
+
+def test_export_selected_pages_preserves_page_number(qapp, tmp_path):
+    project_dir = _build_seam_project(tmp_path / "subsetproj")
+    project, root = load_project(project_dir)
+    assert project.pages == 2
+
+    out_dir = tmp_path / "subsetout"
+    options = export_mod.ExportOptions(
+        output_dir=out_dir,
+        frame_count=2,
+        preset="ultrafast",
+        crf=30,
+        pages=(1,),
+    )
+    events: list[tuple[int, int]] = []
+    written = export_mod.export_project(
+        project, root, options, progress_cb=lambda p, f: events.append((p, f))
+    )
+    assert [path.name for path in written] == ["2.mp4"]
+    assert events == [(1, 2)]
+    assert sorted(p.name for p in out_dir.iterdir()) == ["2.mp4"]
+
+    resolved = export_mod.resolve_export_pages(
+        project,
+        export_mod.ExportOptions(
+            output_dir=out_dir, pages=(1, 0, 1, 5, -1)
+        ),
+    )
+    assert resolved == [0, 1]
+    with pytest.raises(export_mod.ExportError):
+        export_mod.export_project(
+            project,
+            root,
+            export_mod.ExportOptions(output_dir=tmp_path / "emptyout", pages=()),
+        )
+    assert not (tmp_path / "emptyout").exists()

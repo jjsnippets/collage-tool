@@ -6,12 +6,14 @@
 # The script:
 #   1. Installs dependencies with `uv sync --extra dev` when uv is available,
 #      otherwise creates .venv with Python 3.11/3.12 and runs pip install -e .[dev].
-#   2. Ensures ffmpeg.exe and ffprobe.exe exist in bin\ (downloading a static
-#      Windows FFmpeg build if needed), falling back to FFmpeg on PATH.
+#   2. Uses ffmpeg.exe/ffprobe.exe from bin\ when present, otherwise system
+#      PATH, and downloads a static Windows FFmpeg build into bin\ only if
+#      the tools are missing from both locations.
 #   3. Verifies both FFmpeg tools and prints the run/test commands.
 
 # --- Configuration ----------------------------------------------------------
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 $VenvDir = ".venv"
 $BinDir = "bin"
@@ -108,18 +110,26 @@ if (-not (Test-Path $venvPython)) {
 }
 
 Write-Step "Checking FFmpeg (bundled $BinDir\ffmpeg.exe + ffprobe.exe, or system PATH)"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$missingBundled = @()
-foreach ($tool in $FfmpegTools) {
-    $candidate = Join-Path $BinDir "$tool$ExeSuffix"
-    if (-not (Test-Path $candidate)) {
-        $missingBundled += $tool
+function Resolve-FfmpegTool {
+    param([Parameter(Mandatory = $true)][string]$Tool)
+    $bundled = Join-Path $BinDir "$Tool$ExeSuffix"
+    if (Test-Path $bundled) {
+        return (Resolve-Path $bundled).Path
     }
+    $onPath = Get-Command $Tool -ErrorAction SilentlyContinue
+    if ($null -ne $onPath -and -not [string]::IsNullOrWhiteSpace($onPath.Source)) {
+        return $onPath.Source
+    }
+    return $null
 }
 
-if ($missingBundled.Count -gt 0) {
-    Write-Host "Downloading a static Windows FFmpeg build into $BinDir ..."
+$ffmpegPath = Resolve-FfmpegTool -Tool "ffmpeg"
+$ffprobePath = Resolve-FfmpegTool -Tool "ffprobe"
+
+if ($null -eq $ffmpegPath -or $null -eq $ffprobePath) {
+    Write-Host "FFmpeg is not available in $BinDir or on PATH; downloading a static Windows FFmpeg build into $BinDir ..."
+    New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     } catch {
@@ -145,26 +155,11 @@ if ($missingBundled.Count -gt 0) {
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-}
-
-$ffmpegPath = $null
-$ffprobePath = $null
-foreach ($tool in $FfmpegTools) {
-    $bundled = Join-Path $BinDir "$tool$ExeSuffix"
-    $resolved = $null
-    if (Test-Path $bundled) {
-        $resolved = (Resolve-Path $bundled).Path
-    } else {
-        $onPath = Get-Command $tool -ErrorAction SilentlyContinue
-        if ($null -ne $onPath) {
-            $resolved = $onPath.Source
-        }
-    }
-    if ($tool -eq "ffmpeg") {
-        $ffmpegPath = $resolved
-    } else {
-        $ffprobePath = $resolved
-    }
+    # Re-resolve: prefer the newly bundled binaries, then any remaining PATH tool.
+    $ffmpegPath = Resolve-FfmpegTool -Tool "ffmpeg"
+    $ffprobePath = Resolve-FfmpegTool -Tool "ffprobe"
+} else {
+    Write-Host "  Found existing FFmpeg; skipping download."
 }
 
 if ($null -eq $ffmpegPath -or $null -eq $ffprobePath) {

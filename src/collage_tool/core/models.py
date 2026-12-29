@@ -252,7 +252,7 @@ class Project:
     pages: int = 20
     rows: int = 7
     header_reserve: float = 0.10
-    background_hex: str = "#000000"
+    background_hex: str = "#0D0F14"
     cells: dict[tuple[int, int], Cell] = None  # type: ignore[assignment]
     merged_regions: list[MergedRegion] = None  # type: ignore[assignment]
     text_boxes: list[TextBox] = None  # type: ignore[assignment]
@@ -310,7 +310,7 @@ class Project:
             pages=int(data.get("pages", 20)),
             rows=int(data.get("rows", 7)),
             header_reserve=float(data.get("header_reserve", 0.10)),
-            background_hex=str(data.get("background_hex", "#000000")),
+            background_hex=str(data.get("background_hex", "#0D0F14")),
             cells=cells,
             merged_regions=merged,
             text_boxes=boxes,
@@ -477,6 +477,12 @@ def swap_region_content(
     if abs(aspect_src - aspect_dst) > 1e-6:
         for region in (src, dst):
             region.zoom, region.offset_x, region.offset_y = clamp_crop(1.0, 0.0, 0.0)
+    # A base cell that received the empty source content is no longer a real
+    # cell; drop it so empty-cell outlines still cover that grid position.
+    if isinstance(src, Cell) and src.media is None:
+        key = (src.r, src.c)
+        if project.cells.get(key) is src:
+            del project.cells[key]
     return True
 
 

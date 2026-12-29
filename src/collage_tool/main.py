@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import cast
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from .core import project_io
@@ -27,6 +28,7 @@ APP_DISPLAY_NAME = "Collage Tool"
 APP_NAME = "Collage Tool"
 ORGANIZATION_NAME = SETTINGS_ORG
 SETTINGS_APPLICATION = SETTINGS_APP
+APP_ICON_PATH = Path(__file__).resolve().parent / "resources" / "icon.png"
 
 DARK_WINDOW = "#1E1E1E"
 DARK_WINDOW_TEXT = "#E6E6E6"
@@ -83,6 +85,8 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(ORGANIZATION_NAME)
     app.setApplicationDisplayName(APP_DISPLAY_NAME)
+    if APP_ICON_PATH.is_file():
+        app.setWindowIcon(QIcon(str(APP_ICON_PATH)))
     apply_dark_theme(app)
     return app
 

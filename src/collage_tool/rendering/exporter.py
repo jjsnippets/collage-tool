@@ -1,6 +1,6 @@
-"""Per-panel 4K 5-second MP4 export pipeline (SPEC.md section 9).
+"""Per-page 4K 5-second MP4 export pipeline (SPEC.md section 9).
 
-Each of the P panels is rendered independently at 3840 x 4800 (never a
+Each selected page is rendered independently at 3840 x 4800 (never a
 full-width framebuffer) and encoded to H.264 yuv420p in a .mp4.tmp file that
 is atomically renamed to N.mp4 on success.
 """
@@ -42,9 +42,19 @@ class ExportOptions:
     frame_count: int = 150
     crf: int = 18
     preset: str = "medium"
+    #: 0-based page indices to export; None (the default) exports all pages.
+    pages: tuple[int, ...] | None = None
 
 
 ProgressCallback = Callable[[int, int], None]
+
+
+def resolve_export_pages(project: Project, options: ExportOptions) -> list[int]:
+    """Return the sorted, validated 0-based page indices selected for export."""
+    total = max(0, int(project.pages))
+    if options.pages is None:
+        return list(range(total))
+    return sorted({int(p) for p in options.pages if 0 <= int(p) < total})
 
 
 def _creation_flags() -> int:
@@ -336,11 +346,15 @@ def export_project(
     progress_cb: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> list[Path]:
-    """Export 1.mp4 .. P.mp4 for every panel. Returns the written paths.
+    """Export N.mp4 for each selected page (all pages by default).
 
-    ``progress_cb(panel_index, frame)`` is called with 0-based panel index and
-    a frame count in 1..frame_count. Raises ExportCancelled on cancellation.
+    Returns the written paths in page order. ``progress_cb(page_index, frame)``
+    is called with the 0-based page index and a frame count in
+    1..frame_count. Raises ExportCancelled on cancellation.
     """
+    pages = resolve_export_pages(project, options)
+    if not pages:
+        raise ExportError("No pages selected for export")
     metrics = compute_grid(project.pages, project.rows, project.header_reserve)
     root = Path(project_dir)
     out_dir = Path(options.output_dir)
@@ -351,7 +365,7 @@ def export_project(
     temp_png: Path | None = None
 
     try:
-        for panel_index in range(metrics.pages):
+        for panel_index in pages:
             _check_cancel(cancel_event)
             x0, x1 = page_bounds(metrics, panel_index)
             resolver = render.make_image_resolver(root, cache=cache)
@@ -429,9 +443,9 @@ def export_project(
 class ExportWorker(QThread):
     """Background QThread wrapper around :func:`export_project`."""
 
-    #: panel_index, frame (1..frame_count), panel_count
+    #: page_index, frame (1..frame_count), selected_page_count
     progress = Signal(int, int, int)
-    #: panel_index, output path
+    #: page_index, output path
     panel_finished = Signal(int, str)
     completed = Signal()
     cancelled = Signal()
@@ -458,14 +472,15 @@ class ExportWorker(QThread):
         return self._cancel_event.is_set()
 
     def run(self) -> None:  # noqa: D401 - QThread entry point
-        panel_count = self._project.pages
+        pages = resolve_export_pages(self._project, self._options)
+        page_count = len(pages)
         try:
             paths = export_project(
                 self._project,
                 self._project_dir,
                 self._options,
-                progress_cb=lambda panel, frame: self.progress.emit(
-                    panel, frame, panel_count
+                progress_cb=lambda page, frame: self.progress.emit(
+                    page, frame, page_count
                 ),
                 cancel_event=self._cancel_event,
             )
@@ -475,6 +490,6 @@ class ExportWorker(QThread):
         except Exception as exc:  # noqa: BLE001 - reported through the signal
             self.failed.emit(str(exc))
             return
-        for index, path in enumerate(paths):
-            self.panel_finished.emit(index, str(path))
+        for page_index, path in zip(pages, paths):
+            self.panel_finished.emit(page_index, str(path))
         self.completed.emit()

@@ -1,14 +1,17 @@
-"""Modal export progress dialog (SPEC.md section 6.4)."""
+"""Modal export page-selection and progress dialog (SPEC.md section 6.4)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -16,18 +19,19 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import Project
-from ..rendering.exporter import ExportOptions, ExportWorker
+from ..rendering.exporter import ExportOptions, ExportWorker, resolve_export_pages
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
 DIALOG_TITLE = "Export Videos"
-DIALOG_MIN_WIDTH = 480
+DIALOG_MIN_WIDTH = 520
+PAGE_LIST_MAX_HEIGHT = 150
 
 
 class ExportDialog(QDialog):
-    """Runs :class:`ExportWorker` while showing per-panel/frame progress."""
+    """Choose pages (all by default), then run :class:`ExportWorker`."""
 
     def __init__(
         self,
@@ -36,7 +40,7 @@ class ExportDialog(QDialog):
         output_dir: str | Path,
         options: ExportOptions | None = None,
         parent=None,
-        auto_start: bool = True,
+        auto_start: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(DIALOG_TITLE)
@@ -55,29 +59,69 @@ class ExportDialog(QDialog):
                 frame_count=options.frame_count,
                 crf=options.crf,
                 preset=options.preset,
+                pages=options.pages,
             )
         self.options = options
         self._frames = max(1, int(options.frame_count))
-        self._panel_count = max(1, int(project.pages))
         self._finished = False
         self._closing = False
+        self._exporting = False
         self.written_files: list[Path] = []
+        self.worker: ExportWorker | None = None
+
+        initial_pages = resolve_export_pages(project, options)
+        initial_set = set(initial_pages)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
-        self.heading_label = QLabel(
-            f"Exporting {project.pages} panel(s) to {self.output_dir}", self
-        )
+        self.heading_label = QLabel("", self)
         self.heading_label.setWordWrap(True)
         layout.addWidget(self.heading_label)
 
-        self.status_label = QLabel("Preparing export…", self)
+        self.page_group = QGroupBox("Pages to export", self)
+        page_layout = QVBoxLayout(self.page_group)
+        page_layout.setSpacing(6)
+
+        self.page_list = QListWidget(self.page_group)
+        self.page_list.setMaximumHeight(PAGE_LIST_MAX_HEIGHT)
+        for index in range(max(0, int(project.pages))):
+            item = QListWidgetItem(f"Page {index + 1}", self.page_list)
+            item.setFlags(
+                item.flags()
+                | Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            item.setCheckState(
+                Qt.CheckState.Checked
+                if index in initial_set
+                else Qt.CheckState.Unchecked
+            )
+            self.page_list.addItem(item)
+        page_layout.addWidget(self.page_list)
+
+        page_buttons = QHBoxLayout()
+        self.select_all_btn = QPushButton("Select All", self.page_group)
+        self.select_all_btn.setAutoDefault(False)
+        self.select_all_btn.clicked.connect(self._select_all)
+        page_buttons.addWidget(self.select_all_btn)
+        self.select_none_btn = QPushButton("Select None", self.page_group)
+        self.select_none_btn.setAutoDefault(False)
+        self.select_none_btn.clicked.connect(self._select_none)
+        page_buttons.addWidget(self.select_none_btn)
+        page_buttons.addStretch(1)
+        self.selection_label = QLabel("", self.page_group)
+        page_buttons.addWidget(self.selection_label)
+        page_layout.addLayout(page_buttons)
+        layout.addWidget(self.page_group)
+
+        self.status_label = QLabel("", self)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         self.progress_bar = QProgressBar(self)
-        self.progress_bar.setRange(0, self._panel_count * self._frames)
+        self.progress_bar.setRange(0, max(1, len(initial_pages) * self._frames))
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(True)
         layout.addWidget(self.progress_bar)
@@ -88,32 +132,132 @@ class ExportDialog(QDialog):
         self.cancel_btn.setAutoDefault(False)
         self.cancel_btn.clicked.connect(self._cancel_clicked)
         buttons.addWidget(self.cancel_btn)
+        self.export_btn = QPushButton("Export", self)
+        self.export_btn.setDefault(True)
+        self.export_btn.clicked.connect(self.start_export)
+        buttons.addWidget(self.export_btn)
         layout.addLayout(buttons)
 
-        self.worker = ExportWorker(project, self.project_dir, self.options, parent=self)
+        self.page_list.itemChanged.connect(self._on_page_item_changed)
+        self._update_selection_summary()
+
+        if auto_start:
+            QTimer.singleShot(0, self.start_export)
+
+    # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _page_count_text(count: int) -> str:
+        return "1 page" if int(count) == 1 else f"{int(count)} pages"
+
+    def selected_pages(self) -> list[int]:
+        pages: list[int] = []
+        for index in range(self.page_list.count()):
+            item = self.page_list.item(index)
+            if item.checkState() == Qt.CheckState.Checked:
+                pages.append(index)
+        return pages
+
+    def select_pages(self, pages: list[int]) -> None:
+        wanted = {int(p) for p in pages}
+        with QSignalBlocker(self.page_list):
+            for index in range(self.page_list.count()):
+                item = self.page_list.item(index)
+                item.setCheckState(
+                    Qt.CheckState.Checked
+                    if index in wanted
+                    else Qt.CheckState.Unchecked
+                )
+        self._update_selection_summary()
+
+    def _select_all(self) -> None:
+        if self._exporting:
+            return
+        with QSignalBlocker(self.page_list):
+            for index in range(self.page_list.count()):
+                self.page_list.item(index).setCheckState(Qt.CheckState.Checked)
+        self._update_selection_summary()
+
+    def _select_none(self) -> None:
+        if self._exporting:
+            return
+        with QSignalBlocker(self.page_list):
+            for index in range(self.page_list.count()):
+                self.page_list.item(index).setCheckState(Qt.CheckState.Unchecked)
+        self._update_selection_summary()
+
+    def _on_page_item_changed(self, _item: QListWidgetItem) -> None:
+        if not self._exporting:
+            self._update_selection_summary()
+
+    def _update_selection_summary(self) -> None:
+        pages = self.selected_pages()
+        self._panel_count = len(pages)
+        self._selected_pages = list(pages)
+        if self._exporting:
+            return
+        self.selection_label.setText(
+            f"{len(pages)} of {max(0, int(self.project.pages))} selected"
+        )
+        self.heading_label.setText(
+            f"Export {self._page_count_text(len(pages))} to {self.output_dir}"
+        )
+        self.export_btn.setEnabled(bool(pages))
+        self.select_all_btn.setEnabled(bool(pages != list(range(self.page_list.count()))))
+        self.select_none_btn.setEnabled(bool(pages))
+        if not pages:
+            self.status_label.setText("Select at least one page to export.")
+        elif len(pages) == self.page_list.count():
+            self.status_label.setText(
+                "All pages are selected by default. Choose pages, then click Export."
+            )
+        else:
+            self.status_label.setText("Choose pages, then click Export.")
+
+    # --------------------------------------------------------------- control
+
+    def start_export(self) -> None:
+        if self._exporting or self._finished:
+            return
+        pages = self.selected_pages()
+        if not pages:
+            self.status_label.setText("Select at least one page to export.")
+            return
+        self._selected_pages = list(pages)
+        self._panel_count = len(pages)
+        self._exporting = True
+        self.options.pages = tuple(pages)
+        self.progress_bar.setRange(0, self._panel_count * self._frames)
+        self.progress_bar.setValue(0)
+        self.page_list.setEnabled(False)
+        self.select_all_btn.setEnabled(False)
+        self.select_none_btn.setEnabled(False)
+        self.export_btn.setEnabled(False)
+        self.heading_label.setText(
+            f"Exporting {self._page_count_text(len(pages))} to {self.output_dir}"
+        )
+        self.status_label.setText(
+            f"Page {pages[0] + 1} of {self.project.pages} — "
+            f"Frame 0 / {self._frames}"
+        )
+        self.worker = ExportWorker(
+            self.project, self.project_dir, self.options, parent=self
+        )
         self.worker.progress.connect(self._on_progress)
         self.worker.panel_finished.connect(self._on_panel_finished)
         self.worker.completed.connect(self._on_completed)
         self.worker.cancelled.connect(self._on_cancelled)
         self.worker.failed.connect(self._on_failed)
-
-        if auto_start:
-            QTimer.singleShot(0, self.start_export)
-
-    # --------------------------------------------------------------- control
-
-    def start_export(self) -> None:
-        if self.worker.isRunning() or self._finished:
-            return
-        self.status_label.setText(
-            f"Panel 1 of {self._panel_count} — Frame 0 / {self._frames}"
-        )
         self.worker.start()
 
     def _cancel_clicked(self) -> None:
         if self._finished:
             return
         self.cancel_btn.setEnabled(False)
+        if self.worker is None:
+            self._finished = True
+            self.reject()
+            return
         self.status_label.setText("Cancelling…")
         self.worker.cancel()
         if not self.worker.isRunning():
@@ -122,32 +266,39 @@ class ExportDialog(QDialog):
 
     # --------------------------------------------------------------- signals
 
-    def _on_progress(self, panel_index: int, frame: int, panel_count: int) -> None:
+    def _on_progress(self, page_index: int, frame: int, page_count: int) -> None:
         if self._finished:
             return
         frame = max(1, min(self._frames, int(frame)))
-        panel_no = int(panel_index) + 1
-        total = max(1, int(panel_count)) * self._frames
+        page_no = int(page_index) + 1
+        total = max(1, int(page_count)) * self._frames
+        try:
+            ordinal = self._selected_pages.index(int(page_index))
+        except ValueError:
+            ordinal = 0
         self.status_label.setText(
-            f"Panel {panel_no} of {panel_count} — Frame {frame} / {self._frames}"
+            f"Page {page_no} of {self.project.pages} — "
+            f"Frame {frame} / {self._frames}"
         )
         self.progress_bar.setRange(0, total)
-        self.progress_bar.setValue(min(total, int(panel_index) * self._frames + frame))
+        self.progress_bar.setValue(min(total, ordinal * self._frames + frame))
 
-    def _on_panel_finished(self, panel_index: int, path: str) -> None:
+    def _on_panel_finished(self, page_index: int, path: str) -> None:
         self.written_files.append(Path(path))
         if not self._finished:
             self.status_label.setText(
-                f"Finished panel {int(panel_index) + 1} of {self._panel_count} — {path}"
+                f"Finished page {int(page_index) + 1} — {path}"
             )
 
     def _on_completed(self) -> None:
         if self._finished:
             return
         self._finished = True
+        self._exporting = False
         self.progress_bar.setValue(self.progress_bar.maximum())
+        count = len(self.written_files) or self._panel_count
         self.status_label.setText(
-            f"Exported {self._panel_count} panel(s) to {self.output_dir}"
+            f"Exported {self._page_count_text(count)} to {self.output_dir}"
         )
         self.accept()
 
@@ -155,12 +306,14 @@ class ExportDialog(QDialog):
         if self._finished:
             return
         self._finished = True
+        self._exporting = False
         self.reject()
 
     def _on_failed(self, message: str) -> None:
         if self._finished:
             return
         self._finished = True
+        self._exporting = False
         QMessageBox.critical(self, "Export Failed", message)
         self.reject()
 
@@ -171,12 +324,9 @@ class ExportDialog(QDialog):
             return
         self._closing = True
         try:
-            if self.worker.isRunning():
+            if self.worker is not None and self.worker.isRunning():
                 self.worker.cancel()
                 self.worker.wait()
-            elif not self.worker.isFinished() and not self.worker.isRunning():
-                # Never started: nothing to join.
-                pass
             self._finished = True
             super().reject()
         finally:

@@ -53,7 +53,7 @@ HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 DEFAULT_TEXT_COLOR = "#FFFFFF"
 DEFAULT_GRADIENT_COLOR = "#000000"
 DEFAULT_OUTLINE_COLOR = "#000000"
-DEFAULT_BACKGROUND_COLOR = "#000000"
+DEFAULT_BACKGROUND_COLOR = "#0D0F14"
 FONT_SIZE_MIN = 1.0
 FONT_SIZE_MAX = 2000.0
 OUTLINE_SIZE_MAX = 200.0
@@ -288,7 +288,7 @@ class InspectorPanel(QWidget):
 
         bg_group = QGroupBox("Canvas Background", self)
         bg_form = QFormLayout(bg_group)
-        self.background_field = ColorField("#000000", bg_group)
+        self.background_field = ColorField(DEFAULT_BACKGROUND_COLOR, bg_group)
         self.background_field.colorChanged.connect(self._on_background_changed)
         bg_form.addRow("Color", self.background_field)
         layout.addWidget(bg_group)
