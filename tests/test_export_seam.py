@@ -21,7 +21,8 @@ if (
 ):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from collage_tool.core.grid_math import compute_grid  # noqa: E402
 from collage_tool.core.models import (  # noqa: E402
@@ -48,9 +49,9 @@ BACKGROUND = "#101418"
 
 @pytest.fixture(scope="session")
 def qapp():
-    app = QGuiApplication.instance()
+    app = QApplication.instance()
     if app is None:
-        app = QGuiApplication([])
+        app = QApplication([])
     return app
 
 

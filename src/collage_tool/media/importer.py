@@ -6,7 +6,7 @@ import hashlib
 import shutil
 from pathlib import Path
 
-from ..core.models import SUPPORTED_EXTENSIONS, media_type_for_path
+from ..core.models import SUPPORTED_EXTENSIONS, MediaAsset, media_type_for_path
 from ..core.project_io import ASSETS_DIRNAME
 
 HASH_SUFFIX_LENGTH = 6
@@ -133,3 +133,48 @@ def image_dimensions(path: str | Path) -> tuple[int, int]:
 
 def imported_media_type(rel_path: str) -> str:
     return media_type_for_path(rel_path)
+
+
+def describe_asset(project_dir: str | Path, rel_path: str) -> MediaAsset:
+    """Build a MediaAsset metadata record for an already-imported file.
+
+    Images are measured with Pillow (EXIF-oriented); videos are probed with
+    FFprobe. Failures fall back to zero metadata so the cell can still be
+    placed and the problem surfaces later as a missing/unreadable media cell.
+    """
+    register_heif()
+    abs_path = asset_path(project_dir, rel_path)
+    media_type = media_type_for_path(rel_path)
+    try:
+        digest = sha256_file(abs_path)
+    except OSError:
+        digest = ""
+    if media_type == "video":
+        from . import ffmpeg
+
+        try:
+            probe = ffmpeg.probe_media(abs_path)
+        except Exception:  # noqa: BLE001 - ffmpeg missing or unreadable clip
+            return MediaAsset(path=rel_path, media_type="video", sha256=digest)
+        return MediaAsset(
+            path=rel_path,
+            media_type="video",
+            width=probe.width,
+            height=probe.height,
+            duration=probe.duration,
+            fps=probe.fps,
+            rotation=probe.rotation,
+            is_hdr=probe.is_hdr,
+            sha256=digest,
+        )
+    try:
+        width, height = image_dimensions(abs_path)
+    except Exception:  # noqa: BLE001 - unreadable image
+        width, height = 0, 0
+    return MediaAsset(
+        path=rel_path,
+        media_type="image",
+        width=width,
+        height=height,
+        sha256=digest,
+    )

@@ -1,0 +1,768 @@
+"""Headless Qt UI smoke tests (startup dialog, main window, inspector, export dialog)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+# Headless Qt for CI/sandbox runs on Linux without a display server.
+if (
+    sys.platform.startswith("linux")
+    and not os.environ.get("DISPLAY")
+    and not os.environ.get("WAYLAND_DISPLAY")
+):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QTextCursor, QWheelEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QDialog  # noqa: E402
+
+from collage_tool.core import models, project_io  # noqa: E402
+from collage_tool.core.grid_math import compute_grid  # noqa: E402
+from collage_tool.core.models import Cell, Project  # noqa: E402
+from collage_tool.media import importer  # noqa: E402
+from collage_tool.rendering.exporter import ExportOptions  # noqa: E402
+from collage_tool.ui.export_dialog import ExportDialog  # noqa: E402
+from collage_tool.ui.main_window import MainWindow  # noqa: E402
+from collage_tool.ui.startup_dialog import (  # noqa: E402
+    StartupDialog,
+    load_recent_projects,
+)
+
+PROJECT_NAME = "Smoke"
+IMAGE_SIZE = (600, 400)
+IMAGE_COLOR = (200, 80, 40)
+EXPORT_PRESET = "ultrafast"
+EXPORT_FRAME_COUNT = 2
+EXPORT_CRF = 30
+EXPORT_TIMEOUT_SECONDS = 120.0
+VIDEO_SIZE = (160, 90)
+VIDEO_FPS = 24
+VIDEO_SECONDS = 2
+DROP_OVERFLOW_FILES = 12
+
+
+# ---------------------------------------------------------------------------
+# Fixtures and helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def ui_app(tmp_path_factory):
+    settings_root = tmp_path_factory.mktemp("settings")
+    for fmt in (QSettings.Format.NativeFormat, QSettings.Format.IniFormat):
+        QSettings.setPath(fmt, QSettings.Scope.UserScope, str(settings_root))
+    from collage_tool.main import create_app
+
+    app = create_app([])
+    yield app
+
+
+def _make_image(
+    path: Path, size: tuple[int, int] = IMAGE_SIZE, color=IMAGE_COLOR
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, color).save(path)
+    return path
+
+
+def _make_video(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={VIDEO_SIZE[0]}x{VIDEO_SIZE[1]}:rate={VIDEO_FPS}:"
+            f"duration={VIDEO_SECONDS}",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+@pytest.fixture
+def window(ui_app, tmp_path):
+    project_dir = tmp_path / "proj"
+    project_io.ensure_project_dirs(project_dir)
+    art = _make_image(tmp_path / "art.png")
+    rel = importer.import_file(art, project_dir)
+    project = Project(
+        name=PROJECT_NAME,
+        pages=2,
+        rows=3,
+        header_reserve=0.1,
+        background_hex="#000000",
+    )
+    project.assets[rel] = importer.describe_asset(project_dir, rel)
+    models.set_media_on_target(project, (0, 0, 0, 0), rel, "image")
+    project_io.save_project(project, project_dir)
+    win = MainWindow(project, project_dir)
+    win.show()
+    ui_app.processEvents()
+    yield win
+    win.close()
+    ui_app.processEvents()
+
+
+def _drag(ui_app, widget, start: QPoint, end: QPoint, steps: int = 3) -> None:
+    QTest.mousePress(
+        widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start
+    )
+    for step in range(1, steps + 1):
+        point = QPoint(
+            start.x() + (end.x() - start.x()) * step // steps,
+            start.y() + (end.y() - start.y()) * step // steps,
+        )
+        QTest.mouseMove(widget, point)
+        ui_app.processEvents()
+    QTest.mouseRelease(
+        widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end
+    )
+    ui_app.processEvents()
+
+
+def _wheel(ui_app, widget, pos: QPoint, delta: int) -> None:
+    event = QWheelEvent(
+        QPointF(pos),
+        QPointF(widget.mapToGlobal(pos)),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    ui_app.sendEvent(widget, event)
+    ui_app.processEvents()
+
+
+def _select_cell(win: MainWindow, r: int, c: int) -> None:
+    win.canvas.selected_text_id = None
+    win.canvas.selected_cells = {(r, c)}
+    win.canvas._notify_selection_changed()
+
+
+# ---------------------------------------------------------------------------
+# Startup dialog
+# ---------------------------------------------------------------------------
+
+
+def test_startup_dialog_preview_metrics_and_create(ui_app, tmp_path):
+    dialog = StartupDialog()
+    dialog.pages_spin.setValue(20)
+    dialog.rows_spin.setValue(7)
+    dialog.header_spin.setValue(10)
+    dialog.bg_edit.setText("#123456")
+    ui_app.processEvents()
+    assert dialog.metric_labels["columns"].text() == "84"
+    assert dialog.metric_labels["cells"].text() == "588"
+    expected = compute_grid(20, 7, 0.1)
+    assert dialog.metric_labels["cell_size"].text() == (
+        f"{expected.cell_width:.1f} × {expected.cell_height:.1f}"
+    )
+    assert dialog.metric_labels["gap"].text() == f"{expected.gap:.1f}"
+    assert dialog.metric_labels["margins"].text() == (
+        f"{expected.margin_left:.1f} / {expected.margin_right:.1f}"
+    )
+
+    pixmap = dialog.preview.grab()
+    assert not pixmap.isNull()
+    assert pixmap.width() >= 100 and pixmap.height() >= 100
+    before = pixmap.toImage()
+    dialog.bg_edit.setText("#FF0000")
+    ui_app.processEvents()
+    after = dialog.preview.grab().toImage()
+    assert before != after  # preview reflects background changes live
+
+    # Degenerate C == 0 case renders without crashing.
+    dialog.pages_spin.setValue(1)
+    dialog.rows_spin.setValue(1)
+    dialog.header_spin.setValue(0)
+    ui_app.processEvents()
+    assert dialog.metric_labels["columns"].text() == "0"
+    assert dialog.metric_labels["cells"].text() == "0"
+    assert not dialog.preview.grab().isNull()
+
+    # Create a project through the form.
+    dialog.name_edit.setText("PreviewProj")
+    target_dir = tmp_path / "created_proj"
+    dialog.dir_edit.setText(str(target_dir))
+    dialog.pages_spin.setValue(2)
+    dialog.rows_spin.setValue(2)
+    dialog.header_spin.setValue(5)
+    dialog.bg_edit.setText("#0A0B0C")
+    dialog.create_btn.click()
+    ui_app.processEvents()
+
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.created_project is not None
+    assert dialog.created_project.name == "PreviewProj"
+    assert dialog.created_project.pages == 2
+    assert dialog.created_project.rows == 2
+    assert dialog.created_project.header_reserve == pytest.approx(0.05)
+    assert dialog.created_project.background_hex == "#0A0B0C"
+    assert dialog.created_project_dir == target_dir
+    assert project_io.project_file_path(target_dir).exists()
+    loaded, _ = project_io.load_project(target_dir)
+    assert loaded.name == "PreviewProj"
+    assert any(
+        Path(p) == project_io.project_file_path(target_dir).resolve()
+        for p in load_recent_projects()
+    )
+    dialog.close()
+
+    # A fresh dialog lists the new project under recent projects.
+    dialog2 = StartupDialog()
+    assert dialog2.recent_list.count() >= 1
+    dialog2.close()
+
+
+# ---------------------------------------------------------------------------
+# Main window + canvas + inspector
+# ---------------------------------------------------------------------------
+
+
+def test_main_window_loads_and_renders_canvas(ui_app, window):
+    win = window
+    metrics = compute_grid(2, 3, 0.1)
+    assert win.windowTitle() == "Collage Tool — Smoke"
+    assert win.canvas.metrics.columns == metrics.columns
+    assert len(win.canvas._region_items) == 1
+    assert win.info_label.text().startswith("P=2 · R=3 · C=")
+    assert "R=3" in win.info_label.text()
+    assert win.page_combo.count() == 2
+
+    # Canvas paints (items, empty outlines, page guides, background).
+    view_pixmap = win.canvas.viewport().grab()
+    assert not view_pixmap.isNull()
+    assert view_pixmap.width() > 100 and view_pixmap.height() > 100
+
+    # Selecting the populated cell updates inspector and actions.
+    _select_cell(win, 0, 0)
+    info = win.inspector.cell_info.text()
+    assert "art.png" in info
+    assert "600 × 400 px" in info
+    assert "Image" in info
+    assert win.inspector.zoom_slider.isEnabled()
+    assert win.inspector.replace_btn.isEnabled()
+    assert win.inspector.current_tab == "cell"
+
+    # Selecting an empty cell shows an empty-cell message.
+    _select_cell(win, 1, 1)
+    assert "Empty cell" in win.inspector.cell_info.text()
+    assert not win.inspector.zoom_slider.isEnabled()
+
+    # Canvas settings tab.
+    win.inspector.show_tab("canvas")
+    win.inspector.background_field._line.setText("#123456")
+    win.inspector.background_field._line.editingFinished.emit()
+    ui_app.processEvents()
+    assert win.project.background_hex == "#123456"
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.background_hex == "#000000"
+    win.set_canvas_background("not-a-color")
+    assert win.project.background_hex == "#000000"
+
+    # View toggles stay in sync between toolbar actions and inspector.
+    win.set_show_page_guides(False)
+    assert win.canvas.show_page_guides is False
+    assert win.guides_action.isChecked() is False
+    assert win.inspector.page_guides_cb.isChecked() is False
+    win.inspector.page_guides_cb.setChecked(True)
+    assert win.canvas.show_page_guides is True
+    assert win.guides_action.isChecked() is True
+    win.set_show_empty_outlines(False)
+    assert win.canvas.show_empty_outlines is False
+    win.set_snap_enabled(False)
+    assert win.canvas.snap_enabled is False
+    assert win.snap_action.isChecked() is False
+    win.inspector.snap_cb.setChecked(True)
+    assert win.canvas.snap_enabled is True
+
+
+def test_missing_media_warning_is_non_modal(ui_app, tmp_path):
+    project_dir = tmp_path / "missing_proj"
+    project_io.ensure_project_dirs(project_dir)
+    project = Project(name="Missing", pages=1, rows=2, header_reserve=0.1)
+    project.cells[(0, 0)] = Cell(
+        r=0, c=0, media="assets/gone.png", media_type="image"
+    )
+    project.assets["assets/gone.png"] = models.MediaAsset(
+        path="assets/gone.png", media_type="image", width=100, height=100
+    )
+    project_io.save_project(project, project_dir)
+    win = MainWindow(project, project_dir)
+    win.show()
+    ui_app.processEvents()
+    assert win._missing_box is not None
+    assert win._missing_box.isModal() is False
+    assert "missing" in win._missing_box.text().lower()
+    assert not win.canvas.viewport().grab().isNull()
+    win._missing_box.close()
+    win.close()
+    ui_app.processEvents()
+
+
+def test_text_box_inspector_controls_and_undo(ui_app, window):
+    win = window
+    win.add_text_box()
+    ui_app.processEvents()
+    tb = win.canvas.selected_textbox()
+    assert tb is not None
+    assert win.inspector.current_tab == "text"
+    assert win.inspector.text_controls.isEnabled()
+    assert win.inspector.font_combo.count() > 0
+
+    def current():
+        box = win.canvas.selected_textbox()
+        assert box is not None
+        return box
+
+    # Text typing merges consecutive edits into one undo command.
+    base_index = win.undo_stack.index()
+    win.inspector.text_edit.setPlainText("Hello\nWorld")
+    win.inspector.text_edit.moveCursor(QTextCursor.MoveOperation.End)
+    ui_app.processEvents()
+    win.inspector.text_edit.insertPlainText("!")
+    ui_app.processEvents()
+    assert current().text == "Hello\nWorld!"
+    assert win.undo_stack.index() == base_index + 1
+
+    win.inspector.bold_cb.setChecked(True)
+    win.inspector.italic_cb.setChecked(True)
+    win.inspector.underline_cb.setChecked(True)
+    win.inspector.strikeout_cb.setChecked(True)
+    box = current()
+    assert box.bold and box.italic and box.underline and box.strikeout
+
+    win.inspector.font_size_spin.setValue(96.0)
+    assert current().font_size == pytest.approx(96.0)
+
+    win.inspector.text_color._line.setText("#112233")
+    win.inspector.text_color._line.editingFinished.emit()
+    assert current().color == "#112233"
+    win.inspector.text_opacity.setValue(50)
+    assert current().opacity == pytest.approx(0.5)
+    opacity_labels = win.inspector.text_opacity.parentWidget().findChildren(
+        type(win.inspector.zoom_label)
+    )
+    assert opacity_labels and opacity_labels[0].text() == "50%"
+
+    win.inspector.gradient_group.setChecked(True)
+    win.inspector.gradient_color._line.setText("#AABBCC")
+    win.inspector.gradient_color._line.editingFinished.emit()
+    win.inspector.gradient_angle.setValue(45.0)
+    win.inspector.gradient_opacity.setValue(80)
+    box = current()
+    assert box.gradient_enabled is True
+    assert box.gradient_color == "#AABBCC"
+    assert box.gradient_angle == pytest.approx(45.0)
+    assert box.gradient_opacity == pytest.approx(0.8)
+
+    win.inspector.outline_group.setChecked(True)
+    win.inspector.outline_size.setValue(6.0)
+    win.inspector.outline_color._line.setText("#FF00FF")
+    win.inspector.outline_color._line.editingFinished.emit()
+    win.inspector.outline_opacity.setValue(70)
+    box = current()
+    assert box.outline_enabled is True
+    assert box.outline_size == pytest.approx(6.0)
+    assert box.outline_color == "#FF00FF"
+    assert box.outline_opacity == pytest.approx(0.7)
+
+    win.inspector.bg_color._line.setText("#FFAA00")
+    win.inspector.bg_color._line.editingFinished.emit()
+    win.inspector.bg_opacity.setValue(25)
+    box = current()
+    assert box.background_color == "#FFAA00"
+    assert box.background_opacity == pytest.approx(0.25)
+
+    win.inspector.h_align_combo.setCurrentIndex(
+        win.inspector.h_align_combo.findData("center")
+    )
+    win.inspector.v_align_combo.setCurrentIndex(
+        win.inspector.v_align_combo.findData("bottom")
+    )
+    win.inspector.custom_extents_cb.setChecked(True)
+    win.inspector.width_spin.setValue(1200.0)
+    win.inspector.height_spin.setValue(333.0)
+    win.inspector.word_wrap_cb.setChecked(False)
+    box = current()
+    assert box.h_align == "center" and box.v_align == "bottom"
+    assert box.custom_extents is True
+    assert box.width == pytest.approx(1200.0)
+    assert box.height == pytest.approx(333.0)
+    assert box.word_wrap is False
+
+    win.inspector.spacing_mode_combo.setCurrentIndex(
+        win.inspector.spacing_mode_combo.findData("condensed")
+    )
+    win.inspector.spacing_spin.setValue(2.5)
+    box = current()
+    assert box.letter_spacing_mode == "condensed"
+    assert box.letter_spacing_pt == pytest.approx(2.5)
+
+    # Refreshing from the model keeps widgets in sync.
+    win.inspector.refresh()
+    assert win.inspector.text_edit.toPlainText() == "Hello\nWorld!"
+    assert win.inspector.h_align_combo.currentData() == "center"
+    assert win.inspector.v_align_combo.currentData() == "bottom"
+    assert win.inspector.spacing_spin.value() == pytest.approx(2.5)
+    assert win.inspector.outline_size.value() == pytest.approx(6.0)
+    assert win.inspector.custom_extents_cb.isChecked() is True
+
+    # Delete button removes the text box; undo brings it back.
+    text_id = box.id
+    win.inspector.delete_text_btn.click()
+    ui_app.processEvents()
+    assert win.project.find_textbox(text_id) is None
+    assert win.canvas.selected_text_id is None
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.find_textbox(text_id) is not None
+
+
+def test_canvas_text_drag_resize_snap_and_delete(ui_app, window):
+    win = window
+    canvas = win.canvas
+    win.add_text_box()
+    ui_app.processEvents()
+    win.edit_selected_textbox(
+        {"x": 600.0, "y": 800.0, "width": 800.0, "height": 200.0, "text": "Drag"}
+    )
+    ui_app.processEvents()
+    tb = canvas.selected_textbox()
+    assert tb is not None
+    metrics = canvas.metrics
+    row_bottom = metrics.grid_top + metrics.cell_height
+    drag_px = 6.0
+    dy_scene = drag_px / canvas._view_scale()
+    # Start with the bottom edge dy_scene below row 0's bottom minus 5 px, so
+    # after dragging down 6 screen px the bottom is ~5 scene px from the snap target.
+    initial_y = row_bottom - 200.0 - dy_scene + 5.0
+    win.edit_selected_textbox({"x": 600.0, "y": initial_y})
+    ui_app.processEvents()
+    tb = canvas.selected_textbox()
+    center_scene = QPointF(tb.x + tb.width / 2.0, tb.y + tb.height / 2.0)
+    start_view = canvas.mapFromScene(center_scene)
+    before_index = win.undo_stack.index()
+    QTest.mousePress(
+        canvas.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        start_view,
+    )
+    QTest.mouseMove(canvas.viewport(), start_view + QPoint(0, 3))
+    QTest.mouseMove(canvas.viewport(), start_view + QPoint(0, 4))
+    QTest.mouseMove(canvas.viewport(), start_view + QPoint(0, 5))
+    QTest.mouseMove(canvas.viewport(), start_view + QPoint(0, 6))
+    ui_app.processEvents()
+    assert ("h", row_bottom) in canvas._text_guides
+    QTest.mouseRelease(
+        canvas.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        start_view + QPoint(0, 6),
+    )
+    ui_app.processEvents()
+    tb = canvas.selected_textbox()
+    assert tb.y + tb.height == pytest.approx(row_bottom, abs=1e-6)
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(win.undo_stack.index() - 1).text() == "Move Text Box"
+    moved_y = tb.y
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert canvas.selected_textbox().y == pytest.approx(initial_y)
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    assert canvas.selected_textbox().y == pytest.approx(moved_y)
+
+    # Resize via the bottom-right handle.
+    tb = canvas.selected_textbox()
+    handle = canvas._text_handle_rect(tb.id)
+    assert handle is not None
+    handle_view = canvas.mapFromScene(handle.center())
+    before_index = win.undo_stack.index()
+    _drag(ui_app, canvas.viewport(), handle_view, handle_view + QPoint(30, 15))
+    tb = canvas.selected_textbox()
+    assert tb.width > 800.0 and tb.height > 200.0
+    assert win.undo_stack.index() == before_index + 1
+    assert (
+        win.undo_stack.command(win.undo_stack.index() - 1).text() == "Resize Text Box"
+    )
+
+    # Delete key removes the selected text box.
+    QTest.keyClick(canvas, Qt.Key.Key_Delete)
+    ui_app.processEvents()
+    assert win.project.find_textbox(tb.id) is None
+
+    # Wheel zoom scales the view.
+    scale_before = canvas.transform().m11()
+    _wheel(ui_app, canvas.viewport(), canvas.viewport().rect().center(), 120)
+    assert canvas.transform().m11() > scale_before
+
+
+def test_crop_mode_pan_wheel_outside_commit_and_reset(ui_app, window):
+    win = window
+    canvas = win.canvas
+    metrics = canvas.metrics
+    _select_cell(win, 0, 0)
+    ui_app.processEvents()
+    assert win.inspector.current_tab == "cell"
+    base_index = win.undo_stack.index()
+
+    win.inspector.edit_crop_btn.click()
+    ui_app.processEvents()
+    assert canvas.crop_mode_active
+    assert canvas.crop_key == (0, 0, 0, 0)
+    assert win.inspector.edit_crop_btn.text().startswith("Finish Crop")
+    assert "Crop Mode" in win.status_label.text()
+
+    cell = win.project.cells[(0, 0)]
+    cell_center_scene = QPointF(
+        metrics.margin_left + metrics.cell_width / 2.0,
+        metrics.grid_top + metrics.cell_height / 2.0,
+    )
+    cell_center_view = canvas.mapFromScene(cell_center_scene)
+    _wheel(ui_app, canvas.viewport(), cell_center_view, 120)
+    cell = win.project.cells[(0, 0)]
+    assert cell.zoom > 1.0
+    zoomed = cell.zoom
+
+    # Pan inside the cell changes offsets once zoomed in.
+    win.preview_selected_crop(zoom=2.0)
+    _drag(ui_app, canvas.viewport(), cell_center_view, cell_center_view + QPoint(15, 10))
+    cell = win.project.cells[(0, 0)]
+    assert abs(cell.offset_x) > 1e-6 or abs(cell.offset_y) > 1e-6
+    # Still in crop mode (no command pushed yet).
+    assert canvas.crop_mode_active
+    assert win.undo_stack.index() == base_index
+
+    # Clicking outside the grid exits crop mode and pushes one crop command.
+    outside_view = canvas.mapFromScene(QPointF(5.0, 5.0))
+    QTest.mouseClick(
+        canvas.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        outside_view,
+    )
+    ui_app.processEvents()
+    assert not canvas.crop_mode_active
+    assert win.undo_stack.index() == base_index + 1
+    command = win.undo_stack.command(win.undo_stack.index() - 1)
+    assert command.text() == "Crop Cell"
+    final_zoom = win.project.cells[(0, 0)].zoom
+    assert final_zoom == pytest.approx(2.0)
+
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    cell = win.project.cells[(0, 0)]
+    assert cell.zoom == pytest.approx(1.0)
+    assert cell.offset_x == pytest.approx(0.0)
+    assert cell.offset_y == pytest.approx(0.0)
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    assert win.project.cells[(0, 0)].zoom == pytest.approx(final_zoom)
+    assert zoomed > 1.0
+
+    # Inspector zoom slider does live preview and commits on release.
+    _select_cell(win, 0, 0)
+    ui_app.processEvents()
+    before_index = win.undo_stack.index()
+    win.inspector._on_zoom_pressed()
+    win.inspector._on_zoom_moved(300)
+    assert win.project.cells[(0, 0)].zoom == pytest.approx(3.0)
+    assert win.undo_stack.index() == before_index
+    win.inspector._on_zoom_released()
+    ui_app.processEvents()
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(win.undo_stack.index() - 1).text() == "Crop Cell"
+
+    # Reset button pushes a crop reset command that undo can restore.
+    prev_zoom = win.project.cells[(0, 0)].zoom
+    win.inspector.reset_crop_btn.click()
+    ui_app.processEvents()
+    cell = win.project.cells[(0, 0)]
+    assert cell.zoom == pytest.approx(1.0)
+    assert cell.offset_x == pytest.approx(0.0)
+    assert cell.offset_y == pytest.approx(0.0)
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.cells[(0, 0)].zoom == pytest.approx(prev_zoom)
+
+
+def test_merge_unmerge_and_multi_file_drop_overflow(ui_app, window, tmp_path):
+    win = window
+    _select_cell(win, 1, 0)
+    win.canvas.selected_cells = {(1, 0), (1, 1)}
+    win.canvas._notify_selection_changed()
+    ui_app.processEvents()
+    assert win.merge_action.isEnabled()
+    assert win.inspector.merge_btn.isEnabled()
+    win.merge_selection()
+    ui_app.processEvents()
+    assert len(win.project.merged_regions) == 1
+    assert win.merge_action.isEnabled() is False
+    assert win.unmerge_action.isEnabled()
+    _select_cell(win, 1, 0)
+    assert "Empty merged region rows 1–1, cols 0–1" in win.inspector.cell_info.text()
+    assert win.unmerge_action.isEnabled()
+    win.unmerge_selected()
+    ui_app.processEvents()
+    assert len(win.project.merged_regions) == 0
+
+    # Drop more files than the remaining empty cells.
+    files = [
+        _make_image(tmp_path / f"drop_{i:02d}.png", size=(60, 40), color=(i, i, i))
+        for i in range(DROP_OVERFLOW_FILES)
+    ]
+    metrics = win.canvas.metrics
+    occupied_before = sum(1 for cell in win.project.cells.values() if cell.media)
+    before_index = win.undo_stack.index()
+    win.handle_files_dropped(files, 0, 0)
+    ui_app.processEvents()
+    # Dropping at (0, 0) skips the occupied start cell and fills rows upward
+    # in every later column: (C - 1) columns * R rows are available.
+    available = (metrics.columns - 1) * metrics.rows
+    expected_overflow = DROP_OVERFLOW_FILES - available
+    assert expected_overflow > 0
+    placed = sum(1 for cell in win.project.cells.values() if cell.media)
+    assert placed == occupied_before + available
+    assert f"{expected_overflow} file(s) could not fit" in win.status_label.text()
+    assert win.undo_stack.index() == before_index + 1
+    assert (
+        win.undo_stack.command(win.undo_stack.index() - 1).text() == "Drop Media"
+    )
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    remaining = sum(1 for cell in win.project.cells.values() if cell.media)
+    assert remaining == occupied_before
+
+
+def test_video_cell_inspector_controls(ui_app, window, tmp_path):
+    win = window
+    clip = _make_video(tmp_path / "clip.mp4")
+    win.handle_files_dropped([clip], 2, 1)
+    ui_app.processEvents()
+    cell = win.project.cells.get((2, 1))
+    assert cell is not None and cell.media_type == "video"
+    _select_cell(win, 2, 1)
+    ui_app.processEvents()
+    ins = win.inspector
+    assert ins.video_group.isHidden() is False
+    assert "clip.mp4" in ins.video_info.text()
+    assert ins.start_frame_spin.maximum() >= 55
+    assert "freeze" in ins.video_warning.text().lower()
+
+    ins.start_frame_spin.setValue(15)
+    ui_app.processEvents()
+    assert win.project.cells[(2, 1)].video_start_frame == 15
+    assert ins.timecode_edit.text() == "00:00.500"
+    assert "freeze" in ins.video_warning.text().lower()
+
+    ins.timecode_edit.setText("00:01.000")
+    ins._on_timecode_edited()
+    ui_app.processEvents()
+    assert win.project.cells[(2, 1)].video_start_frame == 30
+    assert ins.start_frame_spin.value() == 30
+    assert "1.00 s" in ins.video_warning.text()
+    assert "freeze" in ins.video_warning.text().lower()
+
+    ins._on_start_slider_pressed()
+    ins.start_slider.setValue(45)
+    ins._on_start_slider_released()
+    ui_app.processEvents()
+    assert win.project.cells[(2, 1)].video_start_frame == 45
+    assert ins.timecode_edit.text() == "00:01.500"
+
+    # Invalid timecode reverts to the current value.
+    ins.timecode_edit.setText("not-a-time")
+    ins._on_timecode_edited()
+    assert win.project.cells[(2, 1)].video_start_frame == 45
+
+    # Preview player (or graceful fallback on systems without multimedia).
+    if ins._video_preview_failed:
+        assert "unavailable" in ins.video_placeholder.text().lower()
+    else:
+        assert ins._video_player is not None
+        ins.play_btn.setChecked(True)
+        ui_app.processEvents()
+        time.sleep(0.05)
+        ui_app.processEvents()
+        ins.play_btn.setChecked(False)
+        ui_app.processEvents()
+
+    # Undo restores the previous start frame.
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.cells[(2, 1)].video_start_frame == 30
+
+    # Selecting an image cell hides the video group.
+    _select_cell(win, 0, 0)
+    ui_app.processEvents()
+    assert ins.video_group.isHidden() is True
+
+
+def test_export_dialog_runs_and_reports_progress(ui_app, window, tmp_path):
+    win = window
+    out_dir = tmp_path / "export_out"
+    options = ExportOptions(
+        output_dir=out_dir,
+        frame_count=EXPORT_FRAME_COUNT,
+        crf=EXPORT_CRF,
+        preset=EXPORT_PRESET,
+    )
+    dialog = ExportDialog(
+        win.project, win.project_dir, out_dir, options=options, parent=win, auto_start=False
+    )
+    dialog.start_export()
+    deadline = time.time() + EXPORT_TIMEOUT_SECONDS
+    while not dialog._finished and time.time() < deadline:
+        ui_app.processEvents()
+        time.sleep(0.01)
+    ui_app.processEvents()
+
+    assert dialog._finished, "export dialog did not finish in time"
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.progress_bar.value() == dialog.progress_bar.maximum()
+    assert dialog.progress_bar.maximum() == win.project.pages * EXPORT_FRAME_COUNT
+    assert (out_dir / "1.mp4").is_file()
+    assert (out_dir / "2.mp4").is_file()
+    assert len(dialog.written_files) == 2
+    dialog.close()
+
+
+def test_describe_asset_image_and_video(tmp_path):
+    image_path = _make_image(tmp_path / "pic.png", size=(640, 480))
+    image_asset = importer.describe_asset(tmp_path, "pic.png")
+    assert image_asset.media_type == "image"
+    assert (image_asset.width, image_asset.height) == (640, 480)
+    assert image_asset.duration == 0.0
+    assert len(image_asset.sha256) == 64
+
+    clip = _make_video(tmp_path / "clip.mp4")
+    video_asset = importer.describe_asset(tmp_path, clip.name)
+    assert video_asset.media_type == "video"
+    assert (video_asset.width, video_asset.height) == VIDEO_SIZE
+    assert video_asset.duration == pytest.approx(VIDEO_SECONDS, abs=0.2)
+    assert video_asset.fps == pytest.approx(VIDEO_FPS, abs=1.0)
+
+    missing_asset = importer.describe_asset(tmp_path, "does_not_exist.png")
+    assert missing_asset.media_type == "image"
+    assert missing_asset.width == 0
