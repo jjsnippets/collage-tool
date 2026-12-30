@@ -245,8 +245,10 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
     assert win.windowTitle() == "Collage Tool — Smoke"
     assert win.canvas.metrics.columns == metrics.columns
     assert len(win.canvas._region_items) == 1
-    assert win.info_label.text().startswith("P=2 · R=3 · C=")
-    assert "R=3" in win.info_label.text()
+    assert win.info_label.text().startswith("No cell selected · ")
+    assert "P=" not in win.info_label.text()
+    assert "R=" not in win.info_label.text()
+    assert "C=" not in win.info_label.text()
     assert (
         f"{metrics.total_cells} cells (1 with media, {metrics.total_cells - 1} empty)"
         in win.info_label.text()
@@ -272,6 +274,7 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
 
     # Selecting the populated cell updates inspector and actions.
     _select_cell(win, 0, 0)
+    assert win.info_label.text().startswith("Row 1, Col 1 · ")
     info = win.inspector.cell_info.text()
     assert "art.png" in info
     assert "600 × 400 px" in info
@@ -283,6 +286,7 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
 
     # Selecting an empty cell shows an empty-cell message.
     _select_cell(win, 1, 1)
+    assert win.info_label.text().startswith("Row 2, Col 2 · ")
     assert "Empty cell (row 2, col 2)" in win.inspector.cell_info.text()
     assert not win.inspector.zoom_slider.isEnabled()
 
@@ -313,6 +317,30 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
     assert win.snap_action.isChecked() is False
     win.inspector.snap_cb.setChecked(True)
     assert win.canvas.snap_enabled is True
+
+
+def test_status_bar_shows_selection_row_and_col(ui_app, window):
+    win = window
+    canvas = win.canvas
+    ui_app.processEvents()
+    assert "No cell selected" in win.info_label.text()
+    assert "P=" not in win.info_label.text()
+
+    _select_cell(win, 0, 1)
+    assert win.info_label.text().startswith("Row 1, Col 2 · ")
+
+    canvas.selected_cells = {(0, 0), (0, 1), (1, 0), (1, 1)}
+    canvas._notify_selection_changed()
+    ui_app.processEvents()
+    assert win.info_label.text().startswith("Rows 1–2, Cols 1–2 · ")
+
+    canvas.selected_cells = {(0, 0), (1, 1)}
+    canvas._notify_selection_changed()
+    ui_app.processEvents()
+    assert win.info_label.text().startswith("2 cells selected · ")
+    assert "P=" not in win.info_label.text()
+    assert "R=" not in win.info_label.text()
+    assert "C=" not in win.info_label.text()
 
 
 def test_missing_media_warning_is_non_modal(ui_app, tmp_path):

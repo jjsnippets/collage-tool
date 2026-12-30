@@ -589,6 +589,22 @@ class MainWindow(QMainWindow):
         filled = min(filled, metrics.total_cells)
         return filled, max(0, metrics.total_cells - filled)
 
+    def _selection_location_text(self) -> str:
+        if self.project is None or not self.canvas.selected_cells:
+            return "No cell selected"
+        cells = list(self.canvas.selected_cells)
+        box = models.normalize_selection(self.project, cells)
+        if box is None:
+            return f"{len(cells)} cells selected"
+        r0, c0, r1, c1 = box
+        if r0 == r1 and c0 == c1:
+            return f"Row {r0 + 1}, Col {c0 + 1}"
+        if r0 == r1:
+            return f"Row {r0 + 1}, Cols {c0 + 1}–{c1 + 1}"
+        if c0 == c1:
+            return f"Rows {r0 + 1}–{r1 + 1}, Col {c0 + 1}"
+        return f"Rows {r0 + 1}–{r1 + 1}, Cols {c0 + 1}–{c1 + 1}"
+
     def _update_info_label(self) -> None:
         if self.project is None:
             self.info_label.setText("")
@@ -599,7 +615,7 @@ class MainWindow(QMainWindow):
         page = self.canvas.current_page() if self.canvas.project is not None else 0
         filled, empty = self._cell_media_counts(metrics)
         self.info_label.setText(
-            f"P={metrics.pages} · R={metrics.rows} · C={metrics.columns} · "
+            f"{self._selection_location_text()} · "
             f"{metrics.total_cells} cells ({filled} with media, {empty} empty) · "
             f"Page {page + 1}/{metrics.pages} · "
             f"Zoom {self.canvas.zoom_percent() if self.canvas.project else 100}%"
