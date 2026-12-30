@@ -324,7 +324,11 @@ def test_export_static_panels_seam_continuity(qapp, tmp_path):
 
     out_dir = tmp_path / "out"
     options = export_mod.ExportOptions(
-        output_dir=out_dir, preset="ultrafast", crf=18
+        output_dir=out_dir,
+        preset="ultrafast",
+        crf=18,
+        width=PANEL_W,
+        height=PANEL_H,
     )
     events: list[tuple[int, int]] = []
     with pytest.raises(export_mod.ExportCancelled):
@@ -459,7 +463,12 @@ def test_export_dynamic_video_panel(qapp, tmp_path):
 
     out_dir = tmp_path / "vidout"
     options = export_mod.ExportOptions(
-        output_dir=out_dir, frame_count=6, preset="ultrafast", crf=28
+        output_dir=out_dir,
+        frame_count=6,
+        preset="ultrafast",
+        crf=28,
+        width=PANEL_W,
+        height=PANEL_H,
     )
     events: list[tuple[int, int]] = []
     written = export_mod.export_project(
@@ -492,7 +501,12 @@ def test_export_video_freeze_after_decoder_end(qapp, tmp_path):
     project, root = load_project(project_dir)
     out_dir = tmp_path / "freezeout"
     options = export_mod.ExportOptions(
-        output_dir=out_dir, frame_count=6, preset="ultrafast", crf=28
+        output_dir=out_dir,
+        frame_count=6,
+        preset="ultrafast",
+        crf=28,
+        width=PANEL_W,
+        height=PANEL_H,
     )
     written = export_mod.export_project(project, root, options)
     assert [path.name for path in written] == ["1.mp4"]
@@ -501,6 +515,48 @@ def test_export_video_freeze_after_decoder_end(qapp, tmp_path):
     frame0 = _decode_frame_rgb(out_dir / "1.mp4", 0).astype(np.int16)
     frame5 = _decode_frame_rgb(out_dir / "1.mp4", 5).astype(np.int16)
     assert np.abs(frame5 - frame0).mean() < 1.5
+
+
+def test_export_lower_resolution_dynamic_panel(qapp, tmp_path):
+    project_dir = _make_video_project(tmp_path / "scaleproj", start_frame=0)
+    project, root = load_project(project_dir)
+    out_dir = tmp_path / "scaleout"
+    options = export_mod.ExportOptions(
+        output_dir=out_dir,
+        frame_count=2,
+        preset="ultrafast",
+        crf=30,
+        width=480,
+        height=600,
+    )
+    written = export_mod.export_project(project, root, options)
+    assert [path.name for path in written] == ["1.mp4"]
+    info = _ffprobe_json(out_dir / "1.mp4")
+    video = info["streams"][0]
+    assert int(video["width"]) == 480
+    assert int(video["height"]) == 600
+    assert int(video["nb_frames"]) == 2
+
+
+def test_export_lower_resolution_static_panel(qapp, tmp_path):
+    project_dir = _build_seam_project(tmp_path / "scalestatic")
+    project, root = load_project(project_dir)
+    out_dir = tmp_path / "scalestaticout"
+    options = export_mod.ExportOptions(
+        output_dir=out_dir,
+        frame_count=1,
+        preset="ultrafast",
+        crf=30,
+        width=720,
+        height=900,
+        pages=(0,),
+    )
+    written = export_mod.export_project(project, root, options)
+    assert [path.name for path in written] == ["1.mp4"]
+    info = _ffprobe_json(out_dir / "1.mp4")
+    video = info["streams"][0]
+    assert int(video["width"]) == 720
+    assert int(video["height"]) == 900
 
 
 def test_export_worker_cancel_emits_cancelled(qapp, tmp_path):

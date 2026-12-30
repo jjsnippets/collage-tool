@@ -71,17 +71,16 @@ With the virtual environment activated, `collage-tool` or `python -m collage_too
 <project>/
 ├── project.collage.json   # Human-readable schema v1 project file (atomic save)
 ├── assets/                # Copied media, referenced by relative path
-├── .cache/                # Proxy thumbnails and video poster frames
-└── export/                # Default export output (1.mp4 … N.mp4)
+└── .cache/                # Proxy thumbnails and video poster frames
 ```
 
 All media references are relative to the project folder, so the folder stays portable. Missing assets are listed in a non-modal warning on load, and affected cells render a Missing Media placeholder until the media is replaced.
 
-## 4K Video Export
+## Video Export
 
-Open File → Export Videos (`Ctrl+E`) and choose an output folder (defaults to `<project>/export`). The export dialog lists every page with checkboxes; all pages are selected by default, and you can pick individual pages or use Select All / Select None before clicking Export. Each selected page is rendered on a background thread and written using its actual page number (`Page 3` → `3.mp4`, even when exporting only that page):
+Open File → Export Videos (`Ctrl+E`) to open the export dialog first. It lists every page with checkboxes (all pages selected by default, with Select All / Select None), offers a quality dropdown defaulting to HD (`1080p · 1080 × 1350`) with 4K, 720p, and 480p choices, and shows the destination folder. The destination defaults to the project folder and is clickable to change. Each selected page is rendered on a background thread and written using its actual page number (`Page 3` → `3.mp4`, even when exporting only that page):
 
-- `3840 × 4800` at 30 fps, exactly 150 frames (5.0 seconds); pages without video still export a 5-second clip.
+- 4:5 output at the chosen quality, 30 fps, exactly 150 frames (5.0 seconds); pages without video still export a 5-second clip.
 - H.264 (`libx264`), `yuv420p`, CRF 18, `-movflags +faststart`, no audio.
 - Editor-only overlays (guides, selection highlights, empty cell outlines, page labels) are never rendered; empty cells show the canvas background.
 - Each page is written to `N.mp4.tmp` and renamed to `N.mp4` only after FFmpeg exits successfully, so cancelling leaves earlier exports intact. The progress dialog shows the current page and frame and can cancel active FFmpeg work.

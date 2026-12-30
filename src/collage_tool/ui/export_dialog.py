@@ -6,7 +6,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -19,7 +21,14 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import Project
-from ..rendering.exporter import ExportOptions, ExportWorker, resolve_export_pages
+from ..rendering.exporter import (
+    DEFAULT_EXPORT_HEIGHT,
+    DEFAULT_EXPORT_WIDTH,
+    EXPORT_QUALITY_PRESETS,
+    ExportOptions,
+    ExportWorker,
+    resolve_export_pages,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -51,15 +60,21 @@ class ExportDialog(QDialog):
         self.project_dir = Path(project_dir)
         self.output_dir = Path(output_dir)
         if options is None:
-            options = ExportOptions(output_dir=self.output_dir)
+            options = ExportOptions(
+                output_dir=self.output_dir,
+                width=DEFAULT_EXPORT_WIDTH,
+                height=DEFAULT_EXPORT_HEIGHT,
+            )
         else:
             options = ExportOptions(
-                output_dir=Path(options.output_dir),
+                output_dir=self.output_dir,
                 fps=options.fps,
                 frame_count=options.frame_count,
                 crf=options.crf,
                 preset=options.preset,
                 pages=options.pages,
+                width=options.width,
+                height=options.height,
             )
         self.options = options
         self._frames = max(1, int(options.frame_count))
@@ -116,6 +131,27 @@ class ExportDialog(QDialog):
         page_layout.addLayout(page_buttons)
         layout.addWidget(self.page_group)
 
+        self.quality_group = QGroupBox("Export quality", self)
+        quality_layout = QHBoxLayout(self.quality_group)
+        quality_label = QLabel("Quality:", self.quality_group)
+        quality_layout.addWidget(quality_label)
+        self.quality_combo = QComboBox(self.quality_group)
+        self.quality_combo.setObjectName("exportQualityCombo")
+        for label, width, height in EXPORT_QUALITY_PRESETS:
+            self.quality_combo.addItem(label, (width, height))
+        quality_layout.addWidget(self.quality_combo, 1)
+        layout.addWidget(self.quality_group)
+
+        self.destination_group = QGroupBox("Export folder", self)
+        destination_layout = QHBoxLayout(self.destination_group)
+        self.output_dir_button = QPushButton(str(self.output_dir), self.destination_group)
+        self.output_dir_button.setObjectName("exportFolderButton")
+        self.output_dir_button.setToolTip("Click to choose a different export folder")
+        self.output_dir_button.setAutoDefault(False)
+        self.output_dir_button.clicked.connect(self._choose_output_dir)
+        destination_layout.addWidget(self.output_dir_button, 1)
+        layout.addWidget(self.destination_group)
+
         self.status_label = QLabel("", self)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
@@ -139,6 +175,8 @@ class ExportDialog(QDialog):
         layout.addLayout(buttons)
 
         self.page_list.itemChanged.connect(self._on_page_item_changed)
+        self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
+        self._select_quality(options.width, options.height)
         self._update_selection_summary()
 
         if auto_start:
@@ -149,6 +187,64 @@ class ExportDialog(QDialog):
     @staticmethod
     def _page_count_text(count: int) -> str:
         return "1 page" if int(count) == 1 else f"{int(count)} pages"
+
+    @staticmethod
+    def _quality_size(data) -> tuple[int, int] | None:
+        if data is None:
+            return None
+        try:
+            return int(data[0]), int(data[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+
+    def _quality_index(self, width: int, height: int) -> int:
+        wanted = (int(width), int(height))
+        for index in range(self.quality_combo.count()):
+            if self._quality_size(self.quality_combo.itemData(index)) == wanted:
+                return index
+        return -1
+
+    def _select_quality(self, width: int, height: int) -> None:
+        size = (int(width), int(height))
+        index = self._quality_index(*size)
+        if index < 0:
+            self.quality_combo.addItem(f"Custom ({size[0]} × {size[1]})", size)
+            index = self.quality_combo.count() - 1
+        with QSignalBlocker(self.quality_combo):
+            self.quality_combo.setCurrentIndex(index)
+        self.options.width, self.options.height = size
+
+    def selected_quality(self) -> tuple[int, int]:
+        return int(self.options.width), int(self.options.height)
+
+    def set_quality(self, width: int, height: int) -> None:
+        index = self._quality_index(width, height)
+        if index < 0:
+            self._select_quality(width, height)
+        else:
+            self.quality_combo.setCurrentIndex(index)
+
+    def _on_quality_changed(self, index: int) -> None:
+        if self._exporting or index < 0:
+            return
+        size = self._quality_size(self.quality_combo.itemData(index))
+        if size is None:
+            return
+        self.options.width, self.options.height = size
+
+    def _choose_output_dir(self) -> None:
+        if self._exporting or self._finished:
+            return
+        start = self.output_dir if self.output_dir.exists() else self.project_dir
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Choose Export Folder", str(start)
+        )
+        if not chosen:
+            return
+        self.output_dir = Path(chosen)
+        self.options.output_dir = self.output_dir
+        self.output_dir_button.setText(str(self.output_dir))
+        self._update_selection_summary()
 
     def selected_pages(self) -> list[int]:
         pages: list[int] = []
@@ -232,6 +328,8 @@ class ExportDialog(QDialog):
         self.page_list.setEnabled(False)
         self.select_all_btn.setEnabled(False)
         self.select_none_btn.setEnabled(False)
+        self.quality_combo.setEnabled(False)
+        self.output_dir_button.setEnabled(False)
         self.export_btn.setEnabled(False)
         self.heading_label.setText(
             f"Exporting {self._page_count_text(len(pages))} to {self.output_dir}"

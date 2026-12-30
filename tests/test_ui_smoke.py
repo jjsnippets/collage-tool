@@ -791,6 +791,18 @@ def test_export_dialog_page_selection_controls(ui_app, window, tmp_path):
     assert dialog.export_btn.isEnabled()
     assert "All pages are selected by default" in dialog.status_label.text()
 
+    # HD is the default; higher and lower quality options are available.
+    assert dialog.selected_quality() == (1080, 1350)
+    assert "HD" in dialog.quality_combo.currentText()
+    assert "1080 × 1350" in dialog.quality_combo.currentText()
+    labels = [dialog.quality_combo.itemText(i) for i in range(dialog.quality_combo.count())]
+    assert any("4K" in label for label in labels)
+    assert any("720p" in label for label in labels)
+    assert any("480p" in label for label in labels)
+    dialog.set_quality(720, 900)
+    assert dialog.selected_quality() == (720, 900)
+    assert (dialog.options.width, dialog.options.height) == (720, 900)
+
     dialog.select_pages([])
     assert dialog.selected_pages() == []
     assert not dialog.export_btn.isEnabled()
@@ -804,6 +816,68 @@ def test_export_dialog_page_selection_controls(ui_app, window, tmp_path):
     assert dialog.export_btn.isEnabled()
     assert dialog.selection_label.text() == "1 of 2 selected"
     dialog.close()
+
+
+def test_export_dialog_folder_clickable_and_main_window_default(
+    ui_app, window, tmp_path, monkeypatch
+):
+    win = window
+    import collage_tool.ui.export_dialog as export_dialog_mod
+    import collage_tool.ui.main_window as main_window_mod
+
+    dialog = ExportDialog(
+        win.project, win.project_dir, win.project_dir, parent=win, auto_start=False
+    )
+    assert dialog.output_dir == win.project_dir
+    assert dialog.output_dir_button.text() == str(win.project_dir)
+    chosen = tmp_path / "changed_out"
+    monkeypatch.setattr(
+        export_dialog_mod.QFileDialog,
+        "getExistingDirectory",
+        staticmethod(lambda *args, **kwargs: str(chosen)),
+    )
+    dialog.output_dir_button.click()
+    assert dialog.output_dir == chosen
+    assert dialog.options.output_dir == chosen
+    assert str(chosen) in dialog.heading_label.text()
+    dialog.close()
+
+    captured: dict[str, Path] = {}
+
+    class FakeExportDialog:
+        def __init__(
+            self,
+            project,
+            project_dir,
+            output_dir,
+            parent=None,
+            auto_start=False,
+        ):
+            captured["output_dir"] = Path(output_dir)
+            captured["auto_start"] = auto_start
+            self.output_dir = Path(output_dir)
+            self.written_files = [Path(output_dir) / "1.mp4"]
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def result(self):
+            return QDialog.DialogCode.Accepted
+
+    def fail_folder_picker(*args, **kwargs):
+        raise AssertionError("folder picker should open from the export dialog")
+
+    monkeypatch.setattr(main_window_mod, "ExportDialog", FakeExportDialog)
+    monkeypatch.setattr(
+        main_window_mod.QFileDialog,
+        "getExistingDirectory",
+        staticmethod(fail_folder_picker),
+    )
+    win.export_videos()
+    assert captured["output_dir"] == win.project_dir
+    assert captured["auto_start"] is False
+    assert f"Exported 1 page to {win.project_dir}" in win.status_label.text()
+    assert not (win.project_dir / "export").exists()
 
 
 def test_describe_asset_image_and_video(tmp_path):

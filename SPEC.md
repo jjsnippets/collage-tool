@@ -274,7 +274,7 @@ A single `render_textbox(painter: QPainter, textbox: TextBox)` function in `rend
 
 ### 9.1 Output Specifications
 - **Output Files:** `<output_dir>/1.mp4`, `2.mp4`, ..., `<P>.mp4` (one file per 4:5 panel).
-- **Resolution:** `3840 × 4800` per panel.
+- **Resolution:** Configurable 4:5 export quality preset; the export dialog defaults to HD (`1080p · 1080 × 1350`) and also offers 4K (`3840 × 4800`), 720p (`720 × 900`), and 480p (`480 × 600`). Rendering stays at canonical 4K resolution and is scaled by FFmpeg.
 - **Duration:** Exactly `5.0` seconds (`150` frames at `30 fps`).
 - **Video Encoding:** H.264 (`libx264`), pixel format `yuv420p`, `CRF 18` (or configurable quality preset), `-movflags +faststart`, **no audio** (`-an`).
 - **Static Panels:** Panels containing no video cells still export as uniform 5-second `150`-frame `.mp4` files (optimized by rendering the static panel once and encoding 150 identical frames / FFmpeg `-loop 1 -t 5`).
@@ -295,6 +295,7 @@ A single `render_textbox(painter: QPainter, textbox: TextBox)` function in `rend
 - **FFmpeg Encoding Pipe:** Composite each frame (`0 .. 149`) onto the `3840 × 4800` buffer (background → static cells baked into a base layer → dynamic video cells → text overlay layer) and pipe raw `rgb24` frames into FFmpeg stdin.
 
 ### 9.4 Export UX & Safety
+- Opening Export first shows the page-selection, quality, and destination options. The destination defaults to the project folder and can be clicked to choose another folder.
 - Run export in a background `QThread` with a modal progress dialog showing:
   - Overall progress (`Panel X of P`) and per-panel frame progress (`Frame F / 150`).
   - **Cancel** button that cleanly terminates active FFmpeg subprocesses.

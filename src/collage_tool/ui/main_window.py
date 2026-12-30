@@ -1033,27 +1033,18 @@ class MainWindow(QMainWindow):
             self.canvas.end_crop_mode(commit=True)
         elif self._crop_tx_before is not None:
             self.commit_crop_edit()
-        default_dir = self.project_dir / "export"
-        chosen = QFileDialog.getExistingDirectory(
-            self, "Choose Export Folder", str(default_dir)
-        )
-        if not chosen:
-            return
-        out_dir = Path(chosen)
-        try:
-            out_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            QMessageBox.critical(
-                self, "Export Failed", f"Could not create output folder:\n{exc}"
-            )
-            return
         dialog = ExportDialog(
-            self.project, self.project_dir, out_dir, parent=self, auto_start=False
+            self.project,
+            self.project_dir,
+            self.project_dir,
+            parent=self,
+            auto_start=False,
         )
         dialog.exec()
         if dialog.result() == QDialog.DialogCode.Accepted:
             count = len(dialog.written_files) or self.project.pages
             noun = "page" if count == 1 else "pages"
+            out_dir = dialog.output_dir
             self._set_status(f"Exported {count} {noun} to {out_dir}")
 
     # --------------------------------------------------------------- misc

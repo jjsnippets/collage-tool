@@ -1,7 +1,8 @@
-"""Per-page 4K 5-second MP4 export pipeline (SPEC.md section 9).
+"""Per-page 5-second MP4 export pipeline (SPEC.md section 9).
 
-Each selected page is rendered independently at 3840 x 4800 (never a
-full-width framebuffer) and encoded to H.264 yuv420p in a .mp4.tmp file that
+Each selected page is rendered independently at canonical 3840 x 4800
+resolution (never a full-width framebuffer) and scaled to the requested export
+quality (HD by default) when encoded to H.264 yuv420p in a .mp4.tmp file that
 is atomically renamed to N.mp4 on success.
 """
 
@@ -25,6 +26,18 @@ from ..media.cache import MediaCache
 from . import painter as render
 
 
+DEFAULT_EXPORT_WIDTH = 1080
+DEFAULT_EXPORT_HEIGHT = 1350
+
+#: Export quality choices: (label, width, height), all 4:5 like the canvas.
+EXPORT_QUALITY_PRESETS: tuple[tuple[str, int, int], ...] = (
+    ("4K (3840 × 4800)", 3840, 4800),
+    ("HD (1080p · 1080 × 1350)", DEFAULT_EXPORT_WIDTH, DEFAULT_EXPORT_HEIGHT),
+    ("720p (720 × 900)", 720, 900),
+    ("480p (480 × 600)", 480, 600),
+)
+
+
 class ExportError(RuntimeError):
     """Raised when rendering or encoding a panel fails."""
 
@@ -35,7 +48,7 @@ class ExportCancelled(Exception):
 
 @dataclass
 class ExportOptions:
-    """Export settings; defaults match SPEC.md section 9.1."""
+    """Export settings; defaults use the HD 1080p 4:5 preset."""
 
     output_dir: Path
     fps: int = 30
@@ -44,6 +57,9 @@ class ExportOptions:
     preset: str = "medium"
     #: 0-based page indices to export; None (the default) exports all pages.
     pages: tuple[int, ...] | None = None
+    #: Output dimensions; rendering stays at canonical resolution and scales.
+    width: int = DEFAULT_EXPORT_WIDTH
+    height: int = DEFAULT_EXPORT_HEIGHT
 
 
 ProgressCallback = Callable[[int, int], None]
@@ -164,7 +180,8 @@ def _export_dynamic_panel(
     cancel_event: threading.Event | None,
 ) -> None:
     """Composite dynamic video cells over the static base layer, one panel."""
-    width, height = metrics.panel_width, metrics.panel_height
+    canvas_width, canvas_height = metrics.panel_width, metrics.panel_height
+    out_width, out_height = int(options.width), int(options.height)
     layers: list[dict] = []
     decoders: list[ffmpeg.VideoFrameReader] = []
     encoder: subprocess.Popen | None = None
@@ -218,7 +235,7 @@ def _export_dynamic_panel(
             "-pix_fmt",
             "rgb24",
             "-s",
-            f"{width}x{height}",
+            f"{canvas_width}x{canvas_height}",
             "-framerate",
             str(options.fps),
             "-i",
@@ -226,7 +243,8 @@ def _export_dynamic_panel(
             "-frames:v",
             str(options.frame_count),
             "-vf",
-            f"scale={width}:{height}:out_color_matrix=bt709:out_range=tv",
+            f"scale={out_width}:{out_height}:out_color_matrix=bt709:"
+            "out_range=tv:flags=lanczos",
             "-c:v",
             "libx264",
             "-preset",
@@ -355,6 +373,10 @@ def export_project(
     pages = resolve_export_pages(project, options)
     if not pages:
         raise ExportError("No pages selected for export")
+    if int(options.width) <= 0 or int(options.height) <= 0:
+        raise ExportError("Export width and height must be positive even numbers")
+    if int(options.width) % 2 or int(options.height) % 2:
+        raise ExportError("Export width and height must be positive even numbers")
     metrics = compute_grid(project.pages, project.rows, project.header_reserve)
     root = Path(project_dir)
     out_dir = Path(options.output_dir)
@@ -401,8 +423,8 @@ def export_project(
                     temp_png,
                     tmp_out,
                     options,
-                    metrics.panel_width,
-                    metrics.panel_height,
+                    int(options.width),
+                    int(options.height),
                     cancel_event,
                 )
                 os.replace(tmp_out, final)
