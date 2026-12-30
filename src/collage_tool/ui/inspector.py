@@ -508,24 +508,24 @@ class InspectorPanel(QWidget):
                 kind = "Video" if region.media_type == "video" else "Image"
                 if isinstance(region, MergedRegion):
                     area = (
-                        f"Merged region rows {region.r0}–{region.r1}, "
-                        f"cols {region.c0}–{region.c1} ({region.cell_count} cells)"
+                        f"Merged region rows {region.r0 + 1}–{region.r1 + 1}, "
+                        f"cols {region.c0 + 1}–{region.c1 + 1} ({region.cell_count} cells)"
                     )
                 else:
-                    area = f"Cell (row {region.r0}, col {region.c0})"
+                    area = f"Cell (row {region.r0 + 1}, col {region.c0 + 1})"
                 self.cell_info.setText(
                     f"<b>{Path(region.media or '').name}</b><br>"
                     f"{region.media} · {kind} · {dims}<br>{area}"
                 )
             elif merged is not None:
                 self.cell_info.setText(
-                    f"Empty merged region rows {merged.r0}–{merged.r1}, "
-                    f"cols {merged.c0}–{merged.c1} ({merged.cell_count} cells).<br>"
+                    f"Empty merged region rows {merged.r0 + 1}–{merged.r1 + 1}, "
+                    f"cols {merged.c0 + 1}–{merged.c1 + 1} ({merged.cell_count} cells).<br>"
                     "Drop media here or unmerge."
                 )
             else:
                 self.cell_info.setText(
-                    f"Empty cell (row {r}, col {cidx}).<br>Drop media here to fill it."
+                    f"Empty cell (row {r + 1}, col {cidx + 1}).<br>Drop media here to fill it."
                 )
         else:
             self.cell_info.setText("No cell selected.")

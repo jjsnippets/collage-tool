@@ -275,13 +275,14 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
     assert "art.png" in info
     assert "600 × 400 px" in info
     assert "Image" in info
+    assert "Cell (row 1, col 1)" in info
     assert win.inspector.zoom_slider.isEnabled()
     assert win.inspector.replace_btn.isEnabled()
     assert win.inspector.current_tab == "cell"
 
     # Selecting an empty cell shows an empty-cell message.
     _select_cell(win, 1, 1)
-    assert "Empty cell" in win.inspector.cell_info.text()
+    assert "Empty cell (row 2, col 2)" in win.inspector.cell_info.text()
     assert not win.inspector.zoom_slider.isEnabled()
 
     # Canvas settings tab.
@@ -637,8 +638,12 @@ def test_merge_unmerge_and_multi_file_drop_overflow(ui_app, window, tmp_path):
     assert len(win.project.merged_regions) == 1
     assert win.merge_action.isEnabled() is False
     assert win.unmerge_action.isEnabled()
+    assert "Merged cells rows 2–2, columns 1–2" in win.status_label.text()
     _select_cell(win, 1, 0)
-    assert "Empty merged region rows 1–1, cols 0–1" in win.inspector.cell_info.text()
+    assert (
+        "Empty merged region rows 2–2, cols 1–2"
+        in win.inspector.cell_info.text()
+    )
     assert win.unmerge_action.isEnabled()
     win.unmerge_selected()
     ui_app.processEvents()

@@ -831,7 +831,8 @@ class MainWindow(QMainWindow):
             }
             self._on_selection_changed()
             self._set_status(
-                f"Merged cells rows {r0}–{r1}, columns {c0}–{c1}"
+                f"Merged cells rows {r0 + 1}–{r1 + 1}, "
+                f"columns {c0 + 1}–{c1 + 1}"
             )
 
     def unmerge_selected(self) -> None:
