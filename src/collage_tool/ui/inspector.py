@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -64,8 +65,7 @@ SPACING_MAX = 100.0
 GRADIENT_ANGLE_MAX = 360.0
 ZOOM_SLIDER_MIN = 100
 ZOOM_SLIDER_MAX = 500
-VIDEO_PREVIEW_HEIGHT = 190
-VIDEO_PREVIEW_MAX_WIDTH = 300
+VIDEO_PREVIEW_DEFAULT_WIDTH = 260
 VIDEO_PREVIEW_BACKGROUND = "#000000"
 
 ALIGN_H = (("Left", "left"), ("Center", "center"), ("Right", "right"))
@@ -196,21 +196,43 @@ class CroppedVideoPreview(QWidget):
         self.offset_x = 0.0
         self.offset_y = 0.0
         self._aspect = 1.0
-        self.setFixedSize(VIDEO_PREVIEW_HEIGHT, VIDEO_PREVIEW_HEIGHT)
+        policy = QSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setMinimumWidth(1)
+        self._sync_height_for_width(self.width())
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return max(1, int(round(max(1, int(width)) / max(self._aspect, 1e-6))))
+
+    def sizeHint(self) -> QSize:
+        width = self.width() if self.width() > 1 else VIDEO_PREVIEW_DEFAULT_WIDTH
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(1, 1)
+
+    def _sync_height_for_width(self, width: int | None = None) -> None:
+        actual_width = self.width() if width is None else width
+        height = self.heightForWidth(actual_width)
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._sync_height_for_width(event.size().width())
 
     def set_region_aspect(self, width: float, height: float) -> None:
         if width <= 0 or height <= 0:
             return
         self._aspect = float(width) / float(height)
-        max_h = float(VIDEO_PREVIEW_HEIGHT)
-        max_w = float(VIDEO_PREVIEW_MAX_WIDTH)
-        if self._aspect >= max_w / max_h:
-            w = max_w
-            h = max(1.0, w / self._aspect)
-        else:
-            h = max_h
-            w = max(1.0, h * self._aspect)
-        self.setFixedSize(int(round(w)), int(round(h)))
+        self._sync_height_for_width()
+        self.updateGeometry()
         self.update()
 
     def aspect_ratio(self) -> float:
@@ -733,9 +755,7 @@ class InspectorPanel(QWidget):
             self._video_audio = audio
             self._video_sink = sink
             self.video_placeholder.hide()
-            self.video_host.addWidget(
-                widget, 0, Qt.AlignmentFlag.AlignHCenter
-            )
+            self.video_host.addWidget(widget)
         except Exception:  # noqa: BLE001 - multimedia backend unavailable
             self._video_preview_failed = True
             self.video_placeholder.setText(

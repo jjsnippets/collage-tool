@@ -1007,6 +1007,31 @@ def test_video_preview_crops_to_selected_region(ui_app, window, tmp_path):
         assert widget.offset_x == pytest.approx(0.2)
         assert widget.offset_y == pytest.approx(-0.25)
 
+        # The preview fills the inspector width and follows panel resizes
+        # while preserving the selected cell's aspect ratio.
+        host_rect = ins.video_host.geometry()
+        assert widget.x() == host_rect.x()
+        assert widget.width() == host_rect.width()
+        assert widget.height() == round(widget.width() / aspect)
+        initial_width = widget.width()
+        win.resizeDocks(
+            [win.inspector_dock], [460], Qt.Orientation.Horizontal
+        )
+        ui_app.processEvents()
+        assert widget.width() == ins.video_host.geometry().width()
+        assert widget.x() == ins.video_host.geometry().x()
+        assert widget.width() > initial_width
+        assert widget.height() == round(widget.width() / aspect)
+        assert widget.width() / widget.height() == pytest.approx(aspect, rel=0.03)
+        win.resizeDocks(
+            [win.inspector_dock], [280], Qt.Orientation.Horizontal
+        )
+        ui_app.processEvents()
+        assert widget.width() == ins.video_host.geometry().width()
+        assert widget.x() == ins.video_host.geometry().x()
+        assert widget.width() < initial_width
+        assert widget.height() == round(widget.width() / aspect)
+
 
 def test_cropped_video_preview_paints_crop_window_only(ui_app):
     frame = QImage(200, 100, QImage.Format.Format_RGB32)
