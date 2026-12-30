@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QSettings, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QUndoStack
+from PySide6.QtGui import QAction, QKeySequence, QPainter, QPalette, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStatusBar,
     QToolBar,
     QVBoxLayout,
@@ -67,6 +68,30 @@ ZOOM_IN_KEYS = ("Ctrl+=", "Ctrl++")
 TEXTBOX_CLIPBOARD_PREFIX = "CollageToolTextBox:"
 TEXTBOX_PASTE_OFFSET = 24.0
 TEXT_FORMAT_EXCLUDED_FIELDS = frozenset({"id", "text", "x", "y"})
+
+
+class ToolbarSeparator(QWidget):
+    """Visible vertical bar between logical toolbar action groups."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("toolbar_separator")
+        self.setFixedWidth(13)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding
+        )
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        try:
+            color = self.palette().color(QPalette.ColorRole.WindowText)
+            x = (self.width() - 2) // 2
+            top = 4
+            height = max(0, self.height() - 2 * top)
+            painter.setOpacity(0.35)
+            painter.fillRect(x, top, 2, height, color)
+        finally:
+            painter.end()
 
 
 class MainWindow(QMainWindow):
@@ -321,26 +346,31 @@ class MainWindow(QMainWindow):
         help_menu = menu_bar.addMenu("&Help")
         help_menu.addAction(self.about_action)
 
+    def _add_toolbar_separator(self, toolbar: QToolBar) -> None:
+        toolbar.addWidget(ToolbarSeparator(toolbar))
+
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main Toolbar", self)
         toolbar.setObjectName("main_toolbar")
         toolbar.setMovable(False)
         toolbar.addAction(self.open_action)
         toolbar.addAction(self.save_action)
-        toolbar.addSeparator()
+        self._add_toolbar_separator(toolbar)
         toolbar.addAction(self.undo_action)
         toolbar.addAction(self.redo_action)
-        toolbar.addSeparator()
+        self._add_toolbar_separator(toolbar)
         toolbar.addAction(self.add_text_action)
         toolbar.addAction(self.format_painter_action)
+        self._add_toolbar_separator(toolbar)
         toolbar.addAction(self.merge_action)
         toolbar.addAction(self.unmerge_action)
-        toolbar.addSeparator()
+        self._add_toolbar_separator(toolbar)
         toolbar.addAction(self.snap_action)
         toolbar.addAction(self.outlines_action)
         toolbar.addAction(self.guides_action)
-        toolbar.addSeparator()
+        self._add_toolbar_separator(toolbar)
         toolbar.addAction(self.fit_page_action)
+        self._add_toolbar_separator(toolbar)
         toolbar.addAction(self.export_action)
         self.addToolBar(toolbar)
 

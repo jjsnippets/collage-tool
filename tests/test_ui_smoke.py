@@ -22,7 +22,7 @@ if (
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter, QTextCursor, QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QDialog, QGroupBox  # noqa: E402
+from PySide6.QtWidgets import QDialog, QGroupBox, QToolBar  # noqa: E402
 
 from collage_tool.core import models, project_io  # noqa: E402
 from collage_tool.core.grid_math import cell_rect, compute_grid  # noqa: E402
@@ -31,7 +31,7 @@ from collage_tool.media import importer  # noqa: E402
 from collage_tool.rendering.exporter import ExportOptions  # noqa: E402
 from collage_tool.ui.export_dialog import ExportDialog  # noqa: E402
 from collage_tool.ui.inspector import CroppedVideoPreview  # noqa: E402
-from collage_tool.ui.main_window import MainWindow  # noqa: E402
+from collage_tool.ui.main_window import MainWindow, ToolbarSeparator  # noqa: E402
 from collage_tool.ui.startup_dialog import (  # noqa: E402
     StartupDialog,
     load_recent_projects,
@@ -336,6 +336,29 @@ def test_missing_media_warning_is_non_modal(ui_app, tmp_path):
     win._missing_box.close()
     win.close()
     ui_app.processEvents()
+
+
+def test_toolbar_has_vertical_group_separators(ui_app, window):
+    win = window
+    ui_app.processEvents()
+    toolbar = win.findChild(QToolBar, "main_toolbar")
+    assert toolbar is not None
+    separators = toolbar.findChildren(ToolbarSeparator)
+    assert len(separators) == 6
+    for separator in separators:
+        assert separator.isVisible()
+        assert separator.width() == 13
+        assert separator.height() > 0
+    actions = toolbar.actions()
+    widget_actions = [
+        a
+        for a in actions
+        if isinstance(toolbar.widgetForAction(a), ToolbarSeparator)
+    ]
+    assert len(widget_actions) == len(separators)
+    assert not isinstance(toolbar.widgetForAction(actions[0]), ToolbarSeparator)
+    assert actions[0].text().endswith("Open Project…")
+    assert actions[-1].text().endswith("Export Videos…")
 
 
 def test_text_box_inspector_controls_and_undo(ui_app, window):
