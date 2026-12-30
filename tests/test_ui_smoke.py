@@ -246,6 +246,10 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
     assert len(win.canvas._region_items) == 1
     assert win.info_label.text().startswith("P=2 · R=3 · C=")
     assert "R=3" in win.info_label.text()
+    assert (
+        f"{metrics.total_cells} cells (1 with media, {metrics.total_cells - 1} empty)"
+        in win.info_label.text()
+    )
     assert win.page_combo.count() == 2
 
     # Canvas paints (items, empty outlines, page guides, background).

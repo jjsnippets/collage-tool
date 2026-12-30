@@ -500,6 +500,16 @@ class MainWindow(QMainWindow):
         )
         self.delete_action.setEnabled(has_selection)
 
+    def _cell_media_counts(self, metrics) -> tuple[int, int]:
+        """Return (cells with media, empty cells) across the whole grid."""
+        filled = sum(1 for cell in self.project.cells.values() if cell.media) + sum(
+            merged.cell_count
+            for merged in self.project.merged_regions
+            if merged.media
+        )
+        filled = min(filled, metrics.total_cells)
+        return filled, max(0, metrics.total_cells - filled)
+
     def _update_info_label(self) -> None:
         if self.project is None:
             self.info_label.setText("")
@@ -508,9 +518,11 @@ class MainWindow(QMainWindow):
             self.project.pages, self.project.rows, self.project.header_reserve
         )
         page = self.canvas.current_page() if self.canvas.project is not None else 0
+        filled, empty = self._cell_media_counts(metrics)
         self.info_label.setText(
             f"P={metrics.pages} · R={metrics.rows} · C={metrics.columns} · "
-            f"{metrics.total_cells} cells · Page {page + 1}/{metrics.pages} · "
+            f"{metrics.total_cells} cells ({filled} with media, {empty} empty) · "
+            f"Page {page + 1}/{metrics.pages} · "
             f"Zoom {self.canvas.zoom_percent() if self.canvas.project else 100}%"
         )
 
