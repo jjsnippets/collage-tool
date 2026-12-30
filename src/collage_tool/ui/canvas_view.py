@@ -252,6 +252,9 @@ class CanvasView(QGraphicsView):
         self.on_crop_preview: Callable[[float, float, float], None] | None = None
         self.on_commit_crop: Callable[[], None] | None = None
         self.on_view_changed: Callable[[], None] | None = None
+        self.on_text_format_target: Callable[[str], bool] | None = None
+        self.on_format_painter_cancel: Callable[[], None] | None = None
+        self.format_painter_active = False
 
         self._region_items: dict[Box, RegionItem] = {}
         self._text_items: dict[str, TextBoxItem] = {}
@@ -311,6 +314,7 @@ class CanvasView(QGraphicsView):
         self.selected_text_id = None
         self.crop_key = None
         self._mode = None
+        self.format_painter_active = False
         self._scene.setSceneRect(self._padded_scene_rect())
         self.sync_from_project()
         self.fit_page(0)
@@ -858,6 +862,16 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
+        if self.format_painter_active:
+            text_id = self._text_at(scene)
+            if text_id is not None:
+                if self.on_text_format_target is not None:
+                    self.on_text_format_target(text_id)
+                event.accept()
+                return
+            if self.on_format_painter_cancel is not None:
+                self.on_format_painter_cancel()
+
         # Resize handle of the selected text box.
         if self.selected_text_id is not None:
             handle = self._text_handle_rect(self.selected_text_id)
@@ -1276,6 +1290,14 @@ class CanvasView(QGraphicsView):
                 else Qt.CursorShape.ArrowCursor
             )
             return
+        if self.format_painter_active:
+            has_text = self._text_at(scene) is not None
+            self.viewport().setCursor(
+                Qt.CursorShape.CrossCursor
+                if has_text
+                else Qt.CursorShape.ArrowCursor
+            )
+            return
         if self.selected_text_id is not None:
             handle = self._text_handle_rect(self.selected_text_id)
             if handle is not None and handle.contains(scene):
@@ -1305,6 +1327,11 @@ class CanvasView(QGraphicsView):
                 event.accept()
                 return
         if key == Qt.Key.Key_Escape:
+            if self.format_painter_active:
+                if self.on_format_painter_cancel is not None:
+                    self.on_format_painter_cancel()
+                event.accept()
+                return
             if self.crop_key is not None:
                 self.end_crop_mode(commit=True)
                 event.accept()

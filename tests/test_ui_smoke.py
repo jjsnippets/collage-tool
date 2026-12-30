@@ -537,6 +537,245 @@ def test_canvas_text_drag_resize_snap_and_delete(ui_app, window):
     assert canvas.transform().m11() > scale_before
 
 
+def test_text_box_copy_paste_duplicates_content_and_formatting(ui_app, window):
+    win = window
+    canvas = win.canvas
+    ui_app.clipboard().clear()
+    ui_app.processEvents()
+    assert win.paste_text_action.isEnabled() is False
+
+    win.add_text_box()
+    ui_app.processEvents()
+    win.edit_selected_textbox(
+        {
+            "text": "Copy me",
+            "x": 200.0,
+            "y": 400.0,
+            "width": 900.0,
+            "height": 250.0,
+            "font_size": 72.0,
+            "bold": True,
+            "italic": True,
+            "underline": True,
+            "strikeout": True,
+            "color": "#123456",
+            "opacity": 0.75,
+            "gradient_enabled": True,
+            "gradient_color": "#ABCDEF",
+            "gradient_opacity": 0.6,
+            "gradient_angle": 30.0,
+            "outline_enabled": True,
+            "outline_size": 5.0,
+            "outline_color": "#FEDCBA",
+            "outline_opacity": 0.9,
+            "background_color": "#112233",
+            "background_opacity": 0.4,
+            "h_align": "center",
+            "v_align": "bottom",
+            "custom_extents": True,
+            "word_wrap": False,
+            "letter_spacing_mode": "expanded",
+            "letter_spacing_pt": 3.5,
+        }
+    )
+    ui_app.processEvents()
+    source = canvas.selected_textbox()
+    assert source is not None
+    source_id = source.id
+    source_snapshot = source.to_dict()
+
+    assert win.copy_text_action.isEnabled() is True
+    assert win.copy_selected_textbox() is True
+    ui_app.processEvents()
+    assert win.paste_text_action.isEnabled() is True
+
+    before_index = win.undo_stack.index()
+    assert win.paste_textbox() is True
+    ui_app.processEvents()
+    assert len(win.project.text_boxes) == 2
+    pasted = canvas.selected_textbox()
+    assert pasted is not None
+    assert pasted.id != source_id
+    assert pasted.text == "Copy me"
+    assert pasted.x == pytest.approx(source_snapshot["x"] + 24.0)
+    assert pasted.y == pytest.approx(source_snapshot["y"] + 24.0)
+    for field in models.TextBoxFields:
+        if field in {"id", "x", "y"}:
+            continue
+        assert getattr(pasted, field) == source_snapshot[field]
+    assert win.project.find_textbox(source_id).to_dict() == source_snapshot
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(before_index).text() == "Add Text Box"
+    assert win.inspector.current_tab == "text"
+
+    pasted_id = pasted.id
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.find_textbox(pasted_id) is None
+    assert win.project.find_textbox(source_id) is not None
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    assert win.project.find_textbox(pasted_id) is not None
+
+    # Ctrl+C / Ctrl+V on the focused canvas use the same copy/paste actions.
+    canvas.select_text(source_id)
+    ui_app.processEvents()
+    ui_app.clipboard().clear()
+    ui_app.processEvents()
+    assert win.paste_text_action.isEnabled() is False
+    canvas.setFocus()
+    ui_app.processEvents()
+    QTest.keyClick(canvas, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    ui_app.processEvents()
+    assert win.paste_text_action.isEnabled() is True
+    QTest.keyClick(canvas, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+    ui_app.processEvents()
+    assert len(win.project.text_boxes) == 3
+    assert canvas.selected_textbox() is not None
+
+
+def test_text_box_format_painter_applies_style_and_esc_cancels(ui_app, window):
+    win = window
+    canvas = win.canvas
+    win.add_text_box()
+    ui_app.processEvents()
+    win.edit_selected_textbox(
+        {
+            "text": "Source",
+            "x": 200.0,
+            "y": 350.0,
+            "width": 700.0,
+            "height": 160.0,
+            "font_size": 88.0,
+            "bold": True,
+            "italic": True,
+            "underline": True,
+            "color": "#00FF00",
+            "background_color": "#112233",
+            "background_opacity": 0.5,
+            "h_align": "center",
+            "v_align": "bottom",
+            "custom_extents": True,
+            "word_wrap": False,
+            "letter_spacing_mode": "expanded",
+            "letter_spacing_pt": 4.0,
+        }
+    )
+    ui_app.processEvents()
+    source = canvas.selected_textbox()
+    assert source is not None
+    source_id = source.id
+    source_snapshot = source.to_dict()
+
+    win.add_text_box()
+    ui_app.processEvents()
+    win.edit_selected_textbox(
+        {
+            "text": "Target",
+            "x": 300.0,
+            "y": 1800.0,
+            "width": 500.0,
+            "height": 120.0,
+            "font_size": 28.0,
+            "bold": False,
+            "italic": False,
+            "underline": False,
+            "color": "#FFFFFF",
+            "background_opacity": 0.0,
+            "h_align": "left",
+            "v_align": "top",
+            "custom_extents": False,
+            "word_wrap": True,
+            "letter_spacing_mode": "normal",
+            "letter_spacing_pt": 0.0,
+        }
+    )
+    ui_app.processEvents()
+    target = canvas.selected_textbox()
+    assert target is not None
+    target_id = target.id
+    target_position = (target.x, target.y)
+    before_snapshot = target.to_dict()
+
+    canvas.select_text(source_id)
+    ui_app.processEvents()
+    assert win.format_painter_action.isEnabled() is True
+    win.format_painter_action.trigger()
+    ui_app.processEvents()
+    assert win.format_painter_action.isChecked() is True
+    assert canvas.format_painter_active is True
+    assert win.format_painter_action.isEnabled() is True
+
+    # Clicking the source box keeps the painter armed; clicking the target applies.
+    source_center = QPointF(
+        source_snapshot["x"] + source_snapshot["width"] / 2.0,
+        source_snapshot["y"] + source_snapshot["height"] / 2.0,
+    )
+    QTest.mouseClick(
+        canvas.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        canvas.mapFromScene(source_center),
+    )
+    ui_app.processEvents()
+    assert win.format_painter_action.isChecked() is True
+    assert canvas.format_painter_active is True
+
+    before_index = win.undo_stack.index()
+    target_center = QPointF(
+        before_snapshot["x"] + before_snapshot["width"] / 2.0,
+        before_snapshot["y"] + before_snapshot["height"] / 2.0,
+    )
+    QTest.mouseClick(
+        canvas.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        canvas.mapFromScene(target_center),
+    )
+    ui_app.processEvents()
+    applied = win.project.find_textbox(target_id)
+    assert applied is not None
+    assert applied.text == "Target"
+    assert (applied.x, applied.y) == pytest.approx(target_position)
+    for field in models.TextBoxFields:
+        if field in {"id", "text", "x", "y"}:
+            continue
+        assert getattr(applied, field) == source_snapshot[field]
+    assert win.project.find_textbox(source_id).to_dict() == source_snapshot
+    assert canvas.selected_text_id == target_id
+    assert win.inspector.current_tab == "text"
+    assert win.format_painter_action.isChecked() is False
+    assert canvas.format_painter_active is False
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(before_index).text() == "Format Painter"
+
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    undone = win.project.find_textbox(target_id)
+    assert undone is not None
+    for field in models.TextBoxFields:
+        assert getattr(undone, field) == before_snapshot[field]
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    reapplied = win.project.find_textbox(target_id)
+    assert reapplied is not None
+    assert reapplied.font_size == pytest.approx(88.0)
+    assert reapplied.color == "#00FF00"
+
+    # Escape cancels the armed painter without clearing the current selection.
+    canvas.select_text(source_id)
+    ui_app.processEvents()
+    win.format_painter_action.trigger()
+    ui_app.processEvents()
+    assert win.format_painter_action.isChecked() is True
+    assert canvas.format_painter_active is True
+    QTest.keyClick(canvas, Qt.Key.Key_Escape)
+    ui_app.processEvents()
+    assert win.format_painter_action.isChecked() is False
+    assert canvas.format_painter_active is False
+    assert canvas.selected_text_id == source_id
+
+
 def test_crop_mode_pan_wheel_outside_commit_and_reset(ui_app, window):
     win = window
     canvas = win.canvas

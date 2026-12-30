@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QSettings, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDockWidget,
@@ -62,6 +64,9 @@ TEXT_POSITION_X_FRACTION = 0.5
 TEXT_POSITION_Y_FRACTION = 0.18
 ZOOM_OUT_KEYS = ("Ctrl+-", "Ctrl+_")
 ZOOM_IN_KEYS = ("Ctrl+=", "Ctrl++")
+TEXTBOX_CLIPBOARD_PREFIX = "CollageToolTextBox:"
+TEXTBOX_PASTE_OFFSET = 24.0
+TEXT_FORMAT_EXCLUDED_FIELDS = frozenset({"id", "text", "x", "y"})
 
 
 class MainWindow(QMainWindow):
@@ -81,6 +86,8 @@ class MainWindow(QMainWindow):
         self._crop_tx_before = None
         self._crop_tx_bounds: tuple[int, int, int, int] | None = None
         self._in_after_command = False
+        self._format_painter_fields: dict | None = None
+        self._format_painter_source_id: str | None = None
 
         self.undo_stack = QUndoStack(self)
 
@@ -95,6 +102,9 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_toolbar()
         self._build_status_bar()
+        self._clipboard = QApplication.clipboard()
+        if self._clipboard is not None:
+            self._clipboard.dataChanged.connect(self._update_actions)
 
         self.resize(1400, 900)
         self.set_project(project, project_dir)
@@ -140,6 +150,8 @@ class MainWindow(QMainWindow):
         self.canvas.on_crop_preview = self._on_crop_preview
         self.canvas.on_commit_crop = self.commit_crop_edit
         self.canvas.on_view_changed = self._on_canvas_view_changed
+        self.canvas.on_text_format_target = self.apply_format_painter_to
+        self.canvas.on_format_painter_cancel = self.cancel_format_painter
 
         self.canvas.viewport().setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
@@ -210,6 +222,31 @@ class MainWindow(QMainWindow):
         self.add_text_action.setShortcut(QKeySequence("Ctrl+T"))
         self.add_text_action.triggered.connect(self.add_text_box)
 
+        self.copy_text_action = QAction("Copy Text &Box", self)
+        self.copy_text_action.setShortcut(QKeySequence.StandardKey.Copy)
+        self.copy_text_action.setShortcutContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self.copy_text_action.triggered.connect(self.copy_selected_textbox)
+        self.canvas.addAction(self.copy_text_action)
+
+        self.paste_text_action = QAction("&Paste Text Box", self)
+        self.paste_text_action.setShortcut(QKeySequence.StandardKey.Paste)
+        self.paste_text_action.setShortcutContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self.paste_text_action.triggered.connect(self.paste_textbox)
+        self.canvas.addAction(self.paste_text_action)
+
+        self.format_painter_action = QAction("Format Painter", self)
+        self.format_painter_action.setCheckable(True)
+        self.format_painter_action.setToolTip(
+            "Copy the selected text box's formatting, then click another text box"
+        )
+        self.format_painter_action.toggled.connect(
+            self._on_format_painter_toggled
+        )
+
         self.zoom_in_action = QAction("Zoom &In", self)
         self.zoom_in_action.setShortcuts([QKeySequence(k) for k in ZOOM_IN_KEYS])
         self.zoom_in_action.triggered.connect(self._zoom_in)
@@ -266,6 +303,10 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.unmerge_action)
         edit_menu.addSeparator()
         edit_menu.addAction(self.add_text_action)
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.copy_text_action)
+        edit_menu.addAction(self.paste_text_action)
+        edit_menu.addAction(self.format_painter_action)
 
         view_menu = menu_bar.addMenu("&View")
         view_menu.addAction(self.zoom_in_action)
@@ -291,6 +332,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.redo_action)
         toolbar.addSeparator()
         toolbar.addAction(self.add_text_action)
+        toolbar.addAction(self.format_painter_action)
         toolbar.addAction(self.merge_action)
         toolbar.addAction(self.unmerge_action)
         toolbar.addSeparator()
@@ -322,6 +364,7 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._autosave_timer.stop()
 
+        self.cancel_format_painter(message=None)
         self.canvas.set_context(project, self.project_dir, self.undo_stack, self.cache)
 
         with QSignalBlocker(self.page_combo):
@@ -499,6 +542,12 @@ class MainWindow(QMainWindow):
             self.canvas.selected_text_id is not None
         )
         self.delete_action.setEnabled(has_selection)
+        selected_text = self.canvas.selected_textbox() is not None
+        self.copy_text_action.setEnabled(selected_text)
+        self.paste_text_action.setEnabled(self._clipboard_textbox_data() is not None)
+        self.format_painter_action.setEnabled(
+            selected_text or self._format_painter_fields is not None
+        )
 
     def _cell_media_counts(self, metrics) -> tuple[int, int]:
         """Return (cells with media, empty cells) across the whole grid."""
@@ -913,6 +962,148 @@ class MainWindow(QMainWindow):
             self.inspector.show_tab("text")
             self._set_status("Added text box")
 
+    def _clipboard_textbox_data(self) -> dict | None:
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return None
+        payload = clipboard.text() or ""
+        if not payload.startswith(TEXTBOX_CLIPBOARD_PREFIX):
+            return None
+        try:
+            data = json.loads(payload[len(TEXTBOX_CLIPBOARD_PREFIX):])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        if not any(name in data for name in ("text", "font_family", "font_size")):
+            return None
+        return data
+
+    def copy_selected_textbox(self) -> bool:
+        box = self.canvas.selected_textbox()
+        if box is None:
+            self._set_status("Select a text box to copy")
+            return False
+        payload = TEXTBOX_CLIPBOARD_PREFIX + json.dumps(box.to_dict())
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(payload)
+        self._update_actions()
+        self._set_status("Copied text box")
+        return True
+
+    def paste_textbox(self) -> bool:
+        data = self._clipboard_textbox_data()
+        if data is None:
+            self._set_status("Clipboard does not contain a text box")
+            return False
+        if self.canvas.crop_mode_active:
+            self.canvas.end_crop_mode(commit=True)
+        metrics = self.canvas.metrics
+        if metrics is None:
+            return False
+        clean = {
+            name: value
+            for name, value in data.items()
+            if name in models.TextBoxFields and name != "id"
+        }
+        try:
+            box = TextBox.from_dict({**clean, "id": ""})
+        except (TypeError, ValueError):
+            self._set_status("Could not paste text box from clipboard")
+            return False
+        max_x = max(0.0, metrics.width - box.width)
+        max_y = max(0.0, metrics.height - box.height)
+        box.x = max(0.0, min(max_x, float(box.x) + TEXTBOX_PASTE_OFFSET))
+        box.y = max(0.0, min(max_y, float(box.y) + TEXTBOX_PASTE_OFFSET))
+        pushed = cmd.do_add_textbox(
+            self.undo_stack,
+            self.project,
+            box,
+            on_applied=self._after_command,
+        )
+        if pushed:
+            self.canvas.select_text(box.id)
+            self.inspector.show_tab("text")
+            self._set_status("Pasted text box")
+        return bool(pushed)
+
+    def _textbox_format_fields(self, box: TextBox) -> dict:
+        return {
+            name: getattr(box, name)
+            for name in models.TextBoxFields
+            if name not in TEXT_FORMAT_EXCLUDED_FIELDS
+        }
+
+    def _on_format_painter_toggled(self, checked: bool) -> None:
+        if not checked:
+            self.cancel_format_painter()
+            return
+        source = self.canvas.selected_textbox()
+        if self.project is None or source is None:
+            with QSignalBlocker(self.format_painter_action):
+                self.format_painter_action.setChecked(False)
+            self._set_status("Select a text box to copy formatting from")
+            self._update_actions()
+            return
+        self._format_painter_fields = self._textbox_format_fields(source)
+        self._format_painter_source_id = source.id
+        self.canvas.format_painter_active = True
+        self._set_status(
+            "Format Painter: click a text box to apply formatting (Esc cancels)"
+        )
+        self._update_actions()
+
+    def cancel_format_painter(self, message: str | None = "Format Painter cancelled") -> None:
+        was_active = bool(
+            self._format_painter_fields is not None
+            or self.format_painter_action.isChecked()
+            or self.canvas.format_painter_active
+        )
+        if self.format_painter_action.isChecked():
+            with QSignalBlocker(self.format_painter_action):
+                self.format_painter_action.setChecked(False)
+        self._format_painter_fields = None
+        self._format_painter_source_id = None
+        self.canvas.format_painter_active = False
+        if self.canvas.viewport().cursor().shape() == Qt.CursorShape.CrossCursor:
+            self.canvas.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        self._update_actions()
+        if was_active and message:
+            self._set_status(message)
+
+    def apply_format_painter_to(self, text_id: str) -> bool:
+        if not self.canvas.format_painter_active or self._format_painter_fields is None:
+            return False
+        if self.project is None:
+            return False
+        target = self.project.find_textbox(text_id)
+        if target is None:
+            return False
+        if target.id == self._format_painter_source_id:
+            self._set_status(
+                "Pick a different text box to apply formatting; Esc cancels"
+            )
+            return True
+        pushed = cmd.do_edit_textbox(
+            self.undo_stack,
+            self.project,
+            target.id,
+            dict(self._format_painter_fields),
+            label="Format Painter",
+            on_applied=self._after_command,
+        )
+        if pushed:
+            self.canvas.select_text(target.id)
+            self.inspector.show_tab("text")
+            self.cancel_format_painter("Applied formatting to text box")
+        else:
+            self.cancel_format_painter(
+                "Text box already matches the copied formatting"
+            )
+        return True
+
     # ------------------------------------------------------- drag and drop
 
     def handle_files_dropped(self, files: list[Path], r_start: int, c_start: int) -> None:
@@ -1021,6 +1212,9 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         add_text_act = menu.addAction("Add Text Box")
         add_text_act.triggered.connect(self.add_text_box)
+        menu.addAction(self.copy_text_action)
+        menu.addAction(self.paste_text_action)
+        menu.addAction(self.format_painter_action)
         if self.canvas.selected_text_id is not None:
             delete_text_act = menu.addAction("Delete Text Box")
             delete_text_act.triggered.connect(self.delete_selection)
