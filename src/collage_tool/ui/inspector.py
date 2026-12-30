@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -39,9 +39,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import models
-from ..core.grid_math import compute_grid
+from ..core.grid_math import Rect, compute_grid, region_rect
 from ..core.models import MergedRegion, Project
 from ..media.importer import asset_path
+from ..rendering import painter as render
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -64,6 +65,8 @@ GRADIENT_ANGLE_MAX = 360.0
 ZOOM_SLIDER_MIN = 100
 ZOOM_SLIDER_MAX = 500
 VIDEO_PREVIEW_HEIGHT = 190
+VIDEO_PREVIEW_MAX_WIDTH = 300
+VIDEO_PREVIEW_BACKGROUND = "#000000"
 
 ALIGN_H = (("Left", "left"), ("Center", "center"), ("Right", "right"))
 ALIGN_V = (("Top", "top"), ("Center", "center"), ("Bottom", "bottom"))
@@ -183,6 +186,78 @@ def _scroll_wrap(widget: QWidget) -> QScrollArea:
     return area
 
 
+class CroppedVideoPreview(QWidget):
+    """Preview widget showing the cell's cropped video region, not the frame."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._frame: QImage | None = None
+        self.zoom = 1.0
+        self.offset_x = 0.0
+        self.offset_y = 0.0
+        self._aspect = 1.0
+        self.setFixedSize(VIDEO_PREVIEW_HEIGHT, VIDEO_PREVIEW_HEIGHT)
+
+    def set_region_aspect(self, width: float, height: float) -> None:
+        if width <= 0 or height <= 0:
+            return
+        self._aspect = float(width) / float(height)
+        max_h = float(VIDEO_PREVIEW_HEIGHT)
+        max_w = float(VIDEO_PREVIEW_MAX_WIDTH)
+        if self._aspect >= max_w / max_h:
+            w = max_w
+            h = max(1.0, w / self._aspect)
+        else:
+            h = max_h
+            w = max(1.0, h * self._aspect)
+        self.setFixedSize(int(round(w)), int(round(h)))
+        self.update()
+
+    def aspect_ratio(self) -> float:
+        return self._aspect
+
+    def set_crop(self, zoom: float, offset_x: float, offset_y: float) -> None:
+        zoom = max(1.0, float(zoom))
+        offset_x = float(offset_x)
+        offset_y = float(offset_y)
+        if (zoom, offset_x, offset_y) == (self.zoom, self.offset_x, self.offset_y):
+            return
+        self.zoom = zoom
+        self.offset_x = offset_x
+        self.offset_y = offset_y
+        self.update()
+
+    def set_frame(self, image: QImage | None) -> None:
+        self._frame = image
+        self.update()
+
+    def clear_frame(self) -> None:
+        if self._frame is not None:
+            self._frame = None
+            self.update()
+
+    def frame_image(self) -> QImage | None:
+        return self._frame
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        try:
+            painter.fillRect(self.rect(), QColor(VIDEO_PREVIEW_BACKGROUND))
+            if self._frame is None or self._frame.isNull():
+                return
+            target = Rect(0.0, 0.0, float(self.width()), float(self.height()))
+            render.draw_media(
+                painter,
+                target,
+                self._frame,
+                self.zoom,
+                self.offset_x,
+                self.offset_y,
+            )
+        finally:
+            painter.end()
+
+
 # ---------------------------------------------------------------------------
 # Inspector panel
 # ---------------------------------------------------------------------------
@@ -201,7 +276,9 @@ class InspectorPanel(QWidget):
 
         self._video_player = None
         self._video_audio = None
+        self._video_sink = None
         self._video_widget = None
+        self.video_preview = None
         self._video_preview_failed = False
         self._preview_media_path: str | None = None
         self._preview_timer = QTimer(self)
@@ -417,7 +494,7 @@ class InspectorPanel(QWidget):
         actions_layout.addLayout(row2)
         layout.addWidget(actions_group)
 
-        self.video_group = QGroupBox("Video Trim & Preview", self)
+        self.video_group = QGroupBox("Video Trim && Preview", self)
         video_layout = QVBoxLayout(self.video_group)
         video_layout.setSpacing(6)
         self.video_info = QLabel("")
@@ -636,26 +713,63 @@ class InspectorPanel(QWidget):
         if self._video_widget is not None or self._video_preview_failed:
             return
         try:
-            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-            from PySide6.QtMultimediaWidgets import QVideoWidget
+            from PySide6.QtMultimedia import (
+                QAudioOutput,
+                QMediaPlayer,
+                QVideoSink,
+            )
 
-            widget = QVideoWidget(self.video_group)
-            widget.setMinimumHeight(VIDEO_PREVIEW_HEIGHT)
+            widget = CroppedVideoPreview(self.video_group)
             player = QMediaPlayer(self)
             audio = QAudioOutput(self)
             audio.setMuted(True)
+            sink = QVideoSink(self)
             player.setAudioOutput(audio)
-            player.setVideoOutput(widget)
+            player.setVideoOutput(sink)
+            sink.videoFrameChanged.connect(self._on_video_frame)
             self._video_widget = widget
+            self.video_preview = widget
             self._video_player = player
             self._video_audio = audio
+            self._video_sink = sink
             self.video_placeholder.hide()
-            self.video_host.addWidget(widget)
+            self.video_host.addWidget(
+                widget, 0, Qt.AlignmentFlag.AlignHCenter
+            )
         except Exception:  # noqa: BLE001 - multimedia backend unavailable
             self._video_preview_failed = True
             self.video_placeholder.setText(
                 "Video preview is unavailable on this system."
             )
+
+    def _on_video_frame(self, frame) -> None:
+        if self._video_widget is None or self._video_preview_failed:
+            return
+        try:
+            image = frame.toImage()
+        except Exception:  # noqa: BLE001 - ignore undecodable frames
+            return
+        if image is not None and not image.isNull():
+            self._video_widget.set_frame(image)
+
+    def _update_video_preview_region(self, region) -> None:
+        if self._video_widget is None or self.canvas is None:
+            return
+        metrics = self.canvas.metrics
+        if metrics is None and self.project is not None:
+            metrics = compute_grid(
+                self.project.pages,
+                self.project.rows,
+                self.project.header_reserve,
+            )
+        if metrics is not None:
+            rect = region_rect(
+                metrics, region.r0, region.c0, region.r1, region.c1
+            )
+            self._video_widget.set_region_aspect(rect.width, rect.height)
+        self._video_widget.set_crop(
+            region.zoom, region.offset_x, region.offset_y
+        )
 
     def _refresh_video_group(self) -> None:
         region = self._selected_region()
@@ -671,6 +785,7 @@ class InspectorPanel(QWidget):
         assert self.project is not None and region is not None
         if not crop_active_here:
             self._ensure_video_preview()
+        self._update_video_preview_region(region)
 
         asset = self.project.assets.get(region.media or "")
         duration = float(asset.duration) if asset is not None else 0.0
@@ -723,6 +838,8 @@ class InspectorPanel(QWidget):
             return
         self._preview_media_path = rel_path
         self._stop_preview()
+        if self._video_widget is not None:
+            self._video_widget.clear_frame()
         assert self.canvas is not None
         project_dir = Path(self.canvas.project_dir)
         source = asset_path(project_dir, rel_path)
@@ -883,7 +1000,7 @@ class InspectorPanel(QWidget):
         layout.addWidget(font_group)
 
         # Color & gradient
-        color_group = QGroupBox("Color & Gradient", self.text_controls)
+        color_group = QGroupBox("Color && Gradient", self.text_controls)
         color_form = QFormLayout(color_group)
         self.text_color = ColorField(DEFAULT_TEXT_COLOR, color_group)
         self.text_color.colorChanged.connect(
@@ -966,7 +1083,7 @@ class InspectorPanel(QWidget):
         layout.addWidget(bg_group)
 
         # Alignment & extents
-        align_group = QGroupBox("Alignment & Extents", self.text_controls)
+        align_group = QGroupBox("Alignment && Extents", self.text_controls)
         align_form = QFormLayout(align_group)
         self.h_align_combo = QComboBox()
         for label, value in ALIGN_H:

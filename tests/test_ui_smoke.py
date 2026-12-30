@@ -20,9 +20,9 @@ if (
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
-from PySide6.QtGui import QTextCursor, QWheelEvent  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QPainter, QTextCursor, QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QDialog  # noqa: E402
+from PySide6.QtWidgets import QDialog, QGroupBox  # noqa: E402
 
 from collage_tool.core import models, project_io  # noqa: E402
 from collage_tool.core.grid_math import cell_rect, compute_grid  # noqa: E402
@@ -30,6 +30,7 @@ from collage_tool.core.models import Cell, Project  # noqa: E402
 from collage_tool.media import importer  # noqa: E402
 from collage_tool.rendering.exporter import ExportOptions  # noqa: E402
 from collage_tool.ui.export_dialog import ExportDialog  # noqa: E402
+from collage_tool.ui.inspector import CroppedVideoPreview  # noqa: E402
 from collage_tool.ui.main_window import MainWindow  # noqa: E402
 from collage_tool.ui.startup_dialog import (  # noqa: E402
     StartupDialog,
@@ -739,6 +740,67 @@ def test_video_cell_inspector_controls(ui_app, window, tmp_path):
     _select_cell(win, 0, 0)
     ui_app.processEvents()
     assert ins.video_group.isHidden() is True
+
+
+def test_video_preview_crops_to_selected_region(ui_app, window, tmp_path):
+    win = window
+    clip = _make_video(tmp_path / "crop_clip.mp4")
+    win.handle_files_dropped([clip], 2, 1)
+    ui_app.processEvents()
+    _select_cell(win, 2, 1)
+    ui_app.processEvents()
+    ins = win.inspector
+    if not ins._video_preview_failed:
+        widget = ins._video_widget
+        assert widget is not None
+        assert widget is ins.video_preview
+        assert isinstance(widget, CroppedVideoPreview)
+        metrics = win.canvas.metrics
+        rect = cell_rect(metrics, 2, 1)
+        aspect = rect.width / rect.height
+        assert widget.aspect_ratio() == pytest.approx(aspect)
+        assert widget.width() / widget.height() == pytest.approx(aspect, rel=0.03)
+        assert widget.height() <= 190
+        assert widget.width() <= 300
+        win.preview_crop(1.5, 0.2, -0.25)
+        ui_app.processEvents()
+        assert widget.zoom == pytest.approx(1.5)
+        assert widget.offset_x == pytest.approx(0.2)
+        assert widget.offset_y == pytest.approx(-0.25)
+
+
+def test_cropped_video_preview_paints_crop_window_only(ui_app):
+    frame = QImage(200, 100, QImage.Format.Format_RGB32)
+    frame.fill(QColor(255, 0, 0))
+    painter = QPainter(frame)
+    painter.fillRect(100, 0, 100, 100, QColor(0, 0, 255))
+    painter.end()
+
+    widget = CroppedVideoPreview()
+    widget.set_region_aspect(1.0, 1.0)
+    widget.set_frame(frame)
+    widget.set_crop(1.0, 0.5, 0.0)
+    widget.show()
+    ui_app.processEvents()
+    left = widget.grab().toImage()
+    center = left.pixelColor(left.width() // 2, left.height() // 2)
+    assert center.red() > 200 and center.blue() < 50
+
+    widget.set_crop(1.0, -0.5, 0.0)
+    ui_app.processEvents()
+    right = widget.grab().toImage()
+    center = right.pixelColor(right.width() // 2, right.height() // 2)
+    assert center.blue() > 200 and center.red() < 50
+    widget.close()
+
+
+def test_group_box_titles_escape_ampersands(ui_app, window):
+    titles = [group.title() for group in window.inspector.findChildren(QGroupBox)]
+    assert "Video Trim && Preview" in titles
+    assert "Color && Gradient" in titles
+    assert "Alignment && Extents" in titles
+    for title in titles:
+        assert "&" not in title.replace("&&", "")
 
 
 def test_export_dialog_runs_and_reports_progress(ui_app, window, tmp_path):
