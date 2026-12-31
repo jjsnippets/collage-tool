@@ -209,6 +209,20 @@ class TextBoxItem(QGraphicsItem):
 class CanvasView(QGraphicsView):
     """Panoramic collage canvas."""
 
+    @property
+    def selected_text_id(self) -> str | None:
+        return self._selected_text_id
+
+    @selected_text_id.setter
+    def selected_text_id(self, value: str | None) -> None:
+        self._selected_text_id = value
+        if value is None:
+            self.selected_text_ids = set()
+        elif not hasattr(self, "selected_text_ids"):
+            self.selected_text_ids = {value}
+        elif value not in self.selected_text_ids:
+            self.selected_text_ids = {value}
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         register_heif()
@@ -235,7 +249,8 @@ class CanvasView(QGraphicsView):
         self.metrics: GridMetrics | None = None
 
         self.selected_cells: set[tuple[int, int]] = set()
-        self.selected_text_id: str | None = None
+        self.selected_text_ids: set[str] = set()
+        self._selected_text_id: str | None = None
         self.crop_key: Box | None = None
 
         self.snap_enabled = True
@@ -272,6 +287,8 @@ class CanvasView(QGraphicsView):
         self._before_state: dict | None = None
         self._drag_text_id: str | None = None
         self._drag_orig: tuple[float, ...] = ()
+        self._drag_origins: dict[str, tuple[float, float, float, float]] = {}
+        self._pending_collapse_text_id: str | None = None
         self._drag_cell: tuple[int, int] | None = None
         self._swap_target: Box | None = None
         self._swap_target_cell: tuple[int, int] | None = None
@@ -311,7 +328,10 @@ class CanvasView(QGraphicsView):
         self._thumb_cache.clear()
         self._scene.clear()
         self.selected_cells = set()
-        self.selected_text_id = None
+        self.selected_text_ids = set()
+        self._selected_text_id = None
+        self._drag_origins = {}
+        self._pending_collapse_text_id = None
         self.crop_key = None
         self._mode = None
         self.format_painter_active = False
@@ -384,8 +404,20 @@ class CanvasView(QGraphicsView):
             self.selected_cells &= valid
         else:
             self.selected_cells = set()
-        if self.selected_text_id not in desired_text:
-            self.selected_text_id = None
+        self.selected_text_ids &= set(desired_text)
+        if self._selected_text_id not in desired_text:
+            self._selected_text_id = None
+        if self._selected_text_id is None and self.selected_text_ids:
+            ordered = [
+                tb.id for tb in self.project.text_boxes
+                if tb.id in self.selected_text_ids
+            ]
+            self._selected_text_id = ordered[-1] if ordered else None
+        elif (
+            self._selected_text_id is not None
+            and self._selected_text_id not in self.selected_text_ids
+        ):
+            self.selected_text_ids.add(self._selected_text_id)
         if self.crop_key is not None and self.crop_key not in desired:
             self.crop_key = None
         self.viewport().update()
@@ -428,21 +460,91 @@ class CanvasView(QGraphicsView):
     # -- selection helpers ----------------------------------------------
 
     def clear_selection(self) -> None:
-        changed = bool(self.selected_cells) or self.selected_text_id is not None
+        changed = (
+            bool(self.selected_cells)
+            or bool(self.selected_text_ids)
+            or self._selected_text_id is not None
+        )
         self.selected_cells = set()
-        self.selected_text_id = None
+        self.selected_text_ids = set()
+        self._selected_text_id = None
         if changed:
             self._notify_selection_changed()
         self.viewport().update()
 
-    def select_text(self, text_id: str) -> None:
+    def select_text(self, text_id: str, additive: bool = False) -> None:
         if self.project is None or self.project.find_textbox(text_id) is None:
             return
-        self.selected_cells = set()
-        if self.selected_text_id != text_id:
-            self.selected_text_id = text_id
+        changed = False
+        if additive:
+            if self.selected_cells:
+                self.selected_cells = set()
+                changed = True
+            if text_id in self.selected_text_ids:
+                self.selected_text_ids.discard(text_id)
+                if self._selected_text_id == text_id:
+                    ordered = [
+                        tb.id for tb in self.project.text_boxes
+                        if tb.id in self.selected_text_ids
+                    ]
+                    self._selected_text_id = ordered[-1] if ordered else None
+                changed = True
+            else:
+                self.selected_text_ids.add(text_id)
+                self._selected_text_id = text_id
+                changed = True
+        else:
+            if self.selected_cells:
+                self.selected_cells = set()
+                changed = True
+            if (
+                self.selected_text_ids != {text_id}
+                or self._selected_text_id != text_id
+            ):
+                self.selected_text_ids = {text_id}
+                self._selected_text_id = text_id
+                changed = True
+        if changed:
             self._notify_selection_changed()
         self.viewport().update()
+
+    def select_texts(
+        self, text_ids: Iterable[str], primary: str | None = None
+    ) -> None:
+        if self.project is None:
+            return
+        wanted = set(text_ids)
+        ordered = [tb.id for tb in self.project.text_boxes if tb.id in wanted]
+        if not ordered:
+            return
+        new_set = set(ordered)
+        new_primary = primary if primary in new_set else ordered[-1]
+        changed = False
+        if self.selected_cells:
+            self.selected_cells = set()
+            changed = True
+        if self.selected_text_ids != new_set or self._selected_text_id != new_primary:
+            self.selected_text_ids = new_set
+            self._selected_text_id = new_primary
+            changed = True
+        if changed:
+            self._notify_selection_changed()
+        self.viewport().update()
+
+    def selected_textboxes(self) -> list[TextBox]:
+        if self.project is None:
+            return []
+        ids = set(self.selected_text_ids)
+        if self._selected_text_id is not None:
+            ids.add(self._selected_text_id)
+        if not ids:
+            return []
+        return [tb for tb in self.project.text_boxes if tb.id in ids]
+
+    def _single_selected_text_id(self) -> str | None:
+        if len(self.selected_text_ids) == 1:
+            return next(iter(self.selected_text_ids))
+        return None
 
     def selected_region_bounds(self) -> Box | None:
         """Bounds of the primary region touched by the cell selection."""
@@ -741,15 +843,25 @@ class CanvasView(QGraphicsView):
         if self.crop_key is not None:
             self.end_crop_mode(commit=True)
             return
-        if self.selected_text_id is not None:
-            text_id = self.selected_text_id
-            self.selected_text_id = None
-            cmd.do_remove_textbox(
-                self.undo_stack,
-                self.project,
-                text_id,
-                on_applied=self.on_command_applied,
-            )
+        selected_textboxes = self.selected_textboxes()
+        if selected_textboxes:
+            text_ids = [tb.id for tb in selected_textboxes]
+            self.selected_text_ids = set()
+            self._selected_text_id = None
+            if len(text_ids) == 1:
+                cmd.do_remove_textbox(
+                    self.undo_stack,
+                    self.project,
+                    text_ids[0],
+                    on_applied=self.on_command_applied,
+                )
+            else:
+                cmd.do_remove_textboxes(
+                    self.undo_stack,
+                    self.project,
+                    text_ids,
+                    on_applied=self.on_command_applied,
+                )
             self._notify_selection_changed()
             return
         if self.selected_cells:
@@ -765,7 +877,11 @@ class CanvasView(QGraphicsView):
     # -- snapping -----------------------------------------------------------
 
     def _apply_snap(
-        self, textbox: TextBox, nx: float, ny: float
+        self,
+        textbox: TextBox,
+        nx: float,
+        ny: float,
+        exclude_ids: set[str] | None = None,
     ) -> tuple[float, float]:
         assert self.metrics is not None and self.project is not None
         threshold = SNAP_THRESHOLD_PX / self._view_scale()
@@ -777,8 +893,10 @@ class CanvasView(QGraphicsView):
             m.grid_top + r * (m.cell_height + m.gap) + m.cell_height
             for r in range(m.rows)
         ]
+        excluded = set(exclude_ids or ())
+        excluded.add(textbox.id)
         for other in self.project.text_boxes:
-            if other.id == textbox.id:
+            if other.id in excluded:
                 continue
             x_targets.append(other.x)
             y_targets.append(other.y + other.height)
@@ -837,6 +955,7 @@ class CanvasView(QGraphicsView):
         self._press_view = view_pos
         self._before_state = None
         self._moved = False
+        self._pending_collapse_text_id = None
         self._text_guides = []
 
         if self.crop_key is not None:
@@ -872,10 +991,11 @@ class CanvasView(QGraphicsView):
             if self.on_format_painter_cancel is not None:
                 self.on_format_painter_cancel()
 
-        # Resize handle of the selected text box.
-        if self.selected_text_id is not None:
-            handle = self._text_handle_rect(self.selected_text_id)
-            tb = self.project.find_textbox(self.selected_text_id)
+        # Resize handle of the single selected text box.
+        single_text_id = self._single_selected_text_id()
+        if single_text_id is not None:
+            handle = self._text_handle_rect(single_text_id)
+            tb = self.project.find_textbox(single_text_id)
             if handle is not None and tb is not None and handle.contains(scene):
                 self._mode = "text_resize"
                 self._drag_text_id = tb.id
@@ -889,7 +1009,35 @@ class CanvasView(QGraphicsView):
         if text_id is not None:
             tb = self.project.find_textbox(text_id)
             if tb is not None:
-                self.select_text(text_id)
+                additive = bool(
+                    mods
+                    & (
+                        Qt.KeyboardModifier.ShiftModifier
+                        | Qt.KeyboardModifier.ControlModifier
+                    )
+                )
+                if additive:
+                    self.select_text(text_id, additive=True)
+                    event.accept()
+                    return
+                collapse_single = (
+                    len(self.selected_text_ids) > 1
+                    and text_id in self.selected_text_ids
+                )
+                if self.selected_cells or text_id not in self.selected_text_ids:
+                    self.select_text(text_id)
+                elif self._selected_text_id != text_id:
+                    self._selected_text_id = text_id
+                    self._notify_selection_changed()
+                if collapse_single:
+                    self._pending_collapse_text_id = text_id
+                selected = self.selected_textboxes()
+                self._drag_origins = {
+                    box.id: (box.x, box.y, box.width, box.height)
+                    for box in selected
+                }
+                if tb.id not in self._drag_origins:
+                    self._drag_origins[tb.id] = (tb.x, tb.y, tb.width, tb.height)
                 self._mode = "text_move"
                 self._drag_text_id = text_id
                 self._drag_orig = (tb.x, tb.y, tb.width, tb.height)
@@ -1179,17 +1327,29 @@ class CanvasView(QGraphicsView):
             return
         dx = scene.x() - self._press_scene.x()
         dy = scene.y() - self._press_scene.y()
-        nx = self._drag_orig[0] + dx
-        ny = self._drag_orig[1] + dy
+        origins = dict(self._drag_origins)
+        if tb.id not in origins:
+            origins[tb.id] = (tb.x, tb.y, tb.width, tb.height)
+        primary_orig = origins[tb.id]
+        nx = primary_orig[0] + dx
+        ny = primary_orig[1] + dy
         self._text_guides = []
         if self.snap_enabled and not (mods & Qt.KeyboardModifier.AltModifier):
-            nx, ny = self._apply_snap(tb, nx, ny)
-        tb.x = nx
-        tb.y = ny
-        item = self._text_items.get(tb.id)
-        if item is not None:
-            item.prepareGeometryChange()
-            item.update()
+            nx, ny = self._apply_snap(
+                tb, nx, ny, exclude_ids=set(origins.keys())
+            )
+        eff_dx = nx - primary_orig[0]
+        eff_dy = ny - primary_orig[1]
+        for tid, (ox, oy, _ow, _oh) in origins.items():
+            other = self.project.find_textbox(tid)
+            if other is None:
+                continue
+            other.x = ox + eff_dx
+            other.y = oy + eff_dy
+            item = self._text_items.get(tid)
+            if item is not None:
+                item.prepareGeometryChange()
+                item.update()
         self.viewport().update()
         self._notify_live()
 
@@ -1220,8 +1380,12 @@ class CanvasView(QGraphicsView):
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         moved = self._moved
         before = self._before_state
+        was_multi = len(self._drag_origins) > 1
+        pending_collapse = self._pending_collapse_text_id
         self._before_state = None
         self._drag_text_id = None
+        self._drag_origins = {}
+        self._pending_collapse_text_id = None
         self._moved = False
         self.viewport().update()
         if moved and before is not None and self.undo_stack is not None:
@@ -1230,15 +1394,23 @@ class CanvasView(QGraphicsView):
                 if mode == "text_move"
                 else cmd.ResizeTextBoxCommand
             )
+            label = (
+                "Move Text Boxes"
+                if mode == "text_move" and was_multi
+                else None
+            )
             pushed = cmd.push_applied_snapshot(
                 self.undo_stack,
                 self.project,
                 cls,
                 before,
+                text=label,
                 on_applied=self.on_command_applied,
             )
             if not pushed:
                 self._notify_live()
+        elif pending_collapse is not None and mode == "text_move":
+            self.select_text(pending_collapse)
         else:
             self._notify_live()
 
@@ -1298,8 +1470,9 @@ class CanvasView(QGraphicsView):
                 else Qt.CursorShape.ArrowCursor
             )
             return
-        if self.selected_text_id is not None:
-            handle = self._text_handle_rect(self.selected_text_id)
+        single_text_id = self._single_selected_text_id()
+        if single_text_id is not None:
+            handle = self._text_handle_rect(single_text_id)
             if handle is not None and handle.contains(scene):
                 self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor)
                 return
@@ -1628,20 +1801,28 @@ class CanvasView(QGraphicsView):
         painter.drawRect(cell_rectf)
 
     def _draw_text_selection(self, painter: QPainter) -> None:
-        if self.selected_text_id is None:
+        ids = set(self.selected_text_ids)
+        if self._selected_text_id is not None:
+            ids.add(self._selected_text_id)
+        if not ids:
             return
-        item = self._text_items.get(self.selected_text_id)
-        if item is None:
-            return
-        r = item.boundingRect()
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(_cosmetic_pen(SELECTION_COLOR, 1.4, Qt.PenStyle.DashLine))
-        painter.drawRect(r)
-        handle = self._text_handle_rect(self.selected_text_id)
-        if handle is not None:
-            painter.setPen(_cosmetic_pen(QColor("#101010"), 1.0))
-            painter.setBrush(SELECTION_COLOR)
-            painter.drawRect(handle)
+        for text_id in ids:
+            item = self._text_items.get(text_id)
+            if item is None:
+                continue
+            r = item.boundingRect()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(
+                _cosmetic_pen(SELECTION_COLOR, 1.4, Qt.PenStyle.DashLine)
+            )
+            painter.drawRect(r)
+        single_text_id = self._single_selected_text_id()
+        if single_text_id is not None:
+            handle = self._text_handle_rect(single_text_id)
+            if handle is not None:
+                painter.setPen(_cosmetic_pen(QColor("#101010"), 1.0))
+                painter.setBrush(SELECTION_COLOR)
+                painter.drawRect(handle)
 
     def _draw_rubber(self, painter: QPainter) -> None:
         if self._mode != "rubber" or self._rubber_rect is None:

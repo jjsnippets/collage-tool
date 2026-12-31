@@ -967,15 +967,33 @@ class MainWindow(QMainWindow):
     def edit_selected_textbox(
         self, changes: dict, merge_key: str | None = None
     ) -> None:
-        text_id = self.canvas.selected_text_id
-        if text_id is None:
+        boxes = self.canvas.selected_textboxes()
+        if not boxes:
             return
-        key = f"{text_id}:{merge_key}" if merge_key else None
-        cmd.do_edit_textbox(
+        if len(boxes) == 1:
+            text_id = boxes[0].id
+            key = f"{text_id}:{merge_key}" if merge_key else None
+            cmd.do_edit_textbox(
+                self.undo_stack,
+                self.project,
+                text_id,
+                changes,
+                merge_key=key,
+                on_applied=self._after_command,
+            )
+            return
+        text_ids = [box.id for box in boxes]
+        key = (
+            f"multi:{','.join(sorted(text_ids))}:{merge_key}"
+            if merge_key
+            else None
+        )
+        cmd.do_edit_textboxes(
             self.undo_stack,
             self.project,
-            text_id,
+            text_ids,
             changes,
+            label="Edit Text Boxes",
             merge_key=key,
             on_applied=self._after_command,
         )
@@ -1008,7 +1026,13 @@ class MainWindow(QMainWindow):
             self.inspector.show_tab("text")
             self._set_status("Added text box")
 
-    def _clipboard_textbox_data(self) -> dict | None:
+    @staticmethod
+    def _textbox_clipboard_entry_valid(data) -> bool:
+        return isinstance(data, dict) and any(
+            name in data for name in ("text", "font_family", "font_size")
+        )
+
+    def _clipboard_textboxes_data(self) -> list[dict] | None:
         clipboard = QApplication.clipboard()
         if clipboard is None:
             return None
@@ -1019,29 +1043,51 @@ class MainWindow(QMainWindow):
             data = json.loads(payload[len(TEXTBOX_CLIPBOARD_PREFIX):])
         except (TypeError, ValueError):
             return None
-        if not isinstance(data, dict):
-            return None
-        if not any(name in data for name in ("text", "font_family", "font_size")):
-            return None
-        return data
+        if isinstance(data, dict) and "text_boxes" in data:
+            entries = data.get("text_boxes")
+            if (
+                not isinstance(entries, list)
+                or not entries
+                or not all(
+                    self._textbox_clipboard_entry_valid(entry)
+                    for entry in entries
+                )
+            ):
+                return None
+            return list(entries)
+        if self._textbox_clipboard_entry_valid(data):
+            return [data]
+        return None
+
+    def _clipboard_textbox_data(self) -> dict | None:
+        entries = self._clipboard_textboxes_data()
+        return entries[0] if entries else None
 
     def copy_selected_textbox(self) -> bool:
-        box = self.canvas.selected_textbox()
-        if box is None:
+        boxes = self.canvas.selected_textboxes()
+        if not boxes:
             self._set_status("Select a text box to copy")
             return False
-        payload = TEXTBOX_CLIPBOARD_PREFIX + json.dumps(box.to_dict())
+        if len(boxes) == 1:
+            payload_data = boxes[0].to_dict()
+        else:
+            payload_data = {"text_boxes": [box.to_dict() for box in boxes]}
+        payload = TEXTBOX_CLIPBOARD_PREFIX + json.dumps(payload_data)
         clipboard = QApplication.clipboard()
         if clipboard is None:
             return False
         clipboard.setText(payload)
         self._update_actions()
-        self._set_status("Copied text box")
+        self._set_status(
+            "Copied text box"
+            if len(boxes) == 1
+            else f"Copied {len(boxes)} text boxes"
+        )
         return True
 
     def paste_textbox(self) -> bool:
-        data = self._clipboard_textbox_data()
-        if data is None:
+        entries = self._clipboard_textboxes_data()
+        if entries is None:
             self._set_status("Clipboard does not contain a text box")
             return False
         if self.canvas.crop_mode_active:
@@ -1049,30 +1095,48 @@ class MainWindow(QMainWindow):
         metrics = self.canvas.metrics
         if metrics is None:
             return False
-        clean = {
-            name: value
-            for name, value in data.items()
-            if name in models.TextBoxFields and name != "id"
-        }
-        try:
-            box = TextBox.from_dict({**clean, "id": ""})
-        except (TypeError, ValueError):
-            self._set_status("Could not paste text box from clipboard")
-            return False
-        max_x = max(0.0, metrics.width - box.width)
-        max_y = max(0.0, metrics.height - box.height)
-        box.x = max(0.0, min(max_x, float(box.x) + TEXTBOX_PASTE_OFFSET))
-        box.y = max(0.0, min(max_y, float(box.y) + TEXTBOX_PASTE_OFFSET))
-        pushed = cmd.do_add_textbox(
-            self.undo_stack,
-            self.project,
-            box,
-            on_applied=self._after_command,
-        )
+        pasted_boxes: list[TextBox] = []
+        for data in entries:
+            clean = {
+                name: value
+                for name, value in data.items()
+                if name in models.TextBoxFields and name != "id"
+            }
+            try:
+                box = TextBox.from_dict({**clean, "id": ""})
+            except (TypeError, ValueError):
+                self._set_status("Could not paste text box from clipboard")
+                return False
+            max_x = max(0.0, metrics.width - box.width)
+            max_y = max(0.0, metrics.height - box.height)
+            box.x = max(0.0, min(max_x, float(box.x) + TEXTBOX_PASTE_OFFSET))
+            box.y = max(0.0, min(max_y, float(box.y) + TEXTBOX_PASTE_OFFSET))
+            pasted_boxes.append(box)
+        if len(pasted_boxes) == 1:
+            pushed = cmd.do_add_textbox(
+                self.undo_stack,
+                self.project,
+                pasted_boxes[0],
+                on_applied=self._after_command,
+            )
+        else:
+            pushed = cmd.do_add_textboxes(
+                self.undo_stack,
+                self.project,
+                pasted_boxes,
+                on_applied=self._after_command,
+            )
         if pushed:
-            self.canvas.select_text(box.id)
+            if len(pasted_boxes) == 1:
+                self.canvas.select_text(pasted_boxes[0].id)
+            else:
+                self.canvas.select_texts([box.id for box in pasted_boxes])
             self.inspector.show_tab("text")
-            self._set_status("Pasted text box")
+            self._set_status(
+                "Pasted text box"
+                if len(pasted_boxes) == 1
+                else f"Pasted {len(pasted_boxes)} text boxes"
+            )
         return bool(pushed)
 
     def _textbox_format_fields(self, box: TextBox) -> dict:
@@ -1209,12 +1273,14 @@ class MainWindow(QMainWindow):
         scene = self.canvas._to_scene(QPointF(pos))
         text_id = self.canvas._text_at(scene)
         if text_id is not None:
-            self.canvas.select_text(text_id)
+            if text_id not in self.canvas.selected_text_ids:
+                self.canvas.select_text(text_id)
         else:
             cell = cell_at(self.canvas.metrics, scene.x(), scene.y())
             if cell is not None:
                 if (
-                    self.canvas.selected_text_id is not None
+                    self.canvas.selected_text_ids
+                    or self.canvas.selected_text_id is not None
                     or self.canvas.selected_cells != {cell}
                 ):
                     self.canvas.selected_text_id = None
@@ -1262,7 +1328,13 @@ class MainWindow(QMainWindow):
         menu.addAction(self.paste_text_action)
         menu.addAction(self.format_painter_action)
         if self.canvas.selected_text_id is not None:
-            delete_text_act = menu.addAction("Delete Text Box")
+            selected_count = len(self.canvas.selected_textboxes())
+            delete_label = (
+                "Delete Text Boxes"
+                if selected_count > 1
+                else "Delete Text Box"
+            )
+            delete_text_act = menu.addAction(delete_label)
             delete_text_act.triggered.connect(self.delete_selection)
         menu.exec(self.canvas.viewport().mapToGlobal(pos))
 

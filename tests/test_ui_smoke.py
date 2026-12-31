@@ -834,6 +834,173 @@ def test_text_box_format_painter_applies_style_and_esc_cancels(ui_app, window):
     assert canvas.selected_text_id == source_id
 
 
+def test_canvas_multi_text_select_move_edit_and_delete(ui_app, window):
+    win = window
+    canvas = win.canvas
+
+    def add_box(text: str, x: float, y: float, font_size: float) -> str:
+        win.add_text_box()
+        ui_app.processEvents()
+        win.edit_selected_textbox(
+            {
+                "text": text,
+                "x": x,
+                "y": y,
+                "width": 500.0,
+                "height": 220.0,
+                "font_size": font_size,
+            }
+        )
+        ui_app.processEvents()
+        box = canvas.selected_textbox()
+        assert box is not None
+        return box.id
+
+    a_id = add_box("A", 700.0, 700.0, 30.0)
+    b_id = add_box("B", 1400.0, 700.0, 40.0)
+    c_id = add_box("C", 2100.0, 700.0, 50.0)
+    all_ids = {a_id, b_id, c_id}
+
+    def click_box(text_id: str, modifier=Qt.KeyboardModifier.NoModifier) -> None:
+        box = win.project.find_textbox(text_id)
+        assert box is not None
+        center = QPointF(box.x + box.width / 2.0, box.y + box.height / 2.0)
+        QTest.mouseClick(
+            canvas.viewport(),
+            Qt.MouseButton.LeftButton,
+            modifier,
+            canvas.mapFromScene(center),
+        )
+        ui_app.processEvents()
+
+    canvas.select_text(a_id)
+    ui_app.processEvents()
+    click_box(b_id, Qt.KeyboardModifier.ShiftModifier)
+    assert canvas.selected_text_ids == {a_id, b_id}
+    assert canvas.selected_text_id == b_id
+    click_box(c_id, Qt.KeyboardModifier.ControlModifier)
+    assert canvas.selected_text_ids == all_ids
+    assert len(canvas.selected_textboxes()) == 3
+    assert win.inspector.current_tab == "text"
+    assert win.inspector.delete_text_btn.text() == "Delete Text Boxes"
+
+    # Ctrl/Shift-click toggles an already selected box out and back in.
+    click_box(b_id, Qt.KeyboardModifier.ControlModifier)
+    assert canvas.selected_text_ids == {a_id, c_id}
+    click_box(b_id, Qt.KeyboardModifier.ShiftModifier)
+    assert canvas.selected_text_ids == all_ids
+
+    # Dragging one selected box moves every selected box by the same offset.
+    win.set_snap_enabled(False)
+    origin = {tb.id: (tb.x, tb.y) for tb in win.project.text_boxes}
+    a = win.project.find_textbox(a_id)
+    assert a is not None
+    start_scene = QPointF(a.x + a.width / 2.0, a.y + a.height / 2.0)
+    start_view = canvas.mapFromScene(start_scene)
+    before_index = win.undo_stack.index()
+    _drag(ui_app, canvas.viewport(), start_view, start_view + QPoint(40, 24))
+    assert canvas.selected_text_ids == all_ids
+    moved = {tb.id: (tb.x, tb.y) for tb in win.project.text_boxes}
+    dx = moved[a_id][0] - origin[a_id][0]
+    dy = moved[a_id][1] - origin[a_id][1]
+    assert abs(dx) > 1.0 and abs(dy) > 1.0
+    for tid in all_ids:
+        assert moved[tid][0] - origin[tid][0] == pytest.approx(dx)
+        assert moved[tid][1] - origin[tid][1] == pytest.approx(dy)
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(before_index).text() == "Move Text Boxes"
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    for tid in all_ids:
+        box = win.project.find_textbox(tid)
+        assert (box.x, box.y) == pytest.approx(origin[tid])
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    for tid in all_ids:
+        box = win.project.find_textbox(tid)
+        assert (box.x, box.y) == pytest.approx(moved[tid])
+
+    # Editing an inspector field applies to all selected boxes in one command.
+    canvas.select_text(a_id)
+    canvas.select_text(b_id, additive=True)
+    canvas.select_text(c_id, additive=True)
+    ui_app.processEvents()
+    assert canvas.selected_text_ids == all_ids
+    before_index = win.undo_stack.index()
+    win.inspector.font_size_spin.setValue(55.0)
+    ui_app.processEvents()
+    win.inspector.font_size_spin.setValue(60.0)
+    ui_app.processEvents()
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(before_index).text() == "Edit Text Boxes"
+    for tid in all_ids:
+        assert win.project.find_textbox(tid).font_size == pytest.approx(60.0)
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert win.project.find_textbox(a_id).font_size == pytest.approx(30.0)
+    assert win.project.find_textbox(b_id).font_size == pytest.approx(40.0)
+    assert win.project.find_textbox(c_id).font_size == pytest.approx(50.0)
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    assert win.project.find_textbox(a_id).font_size == pytest.approx(60.0)
+
+    win.inspector.bold_cb.setChecked(True)
+    ui_app.processEvents()
+    for tid in all_ids:
+        assert win.project.find_textbox(tid).bold is True
+
+    # Copy/paste duplicates the whole selection with one shared offset.
+    ui_app.clipboard().clear()
+    ui_app.processEvents()
+    assert win.copy_selected_textbox() is True
+    ui_app.processEvents()
+    assert win.paste_text_action.isEnabled() is True
+    originals = list(win.project.text_boxes)
+    before_index = win.undo_stack.index()
+    assert win.paste_textbox() is True
+    ui_app.processEvents()
+    assert len(win.project.text_boxes) == 6
+    pasted = list(win.project.text_boxes[3:])
+    assert canvas.selected_text_ids == {box.id for box in pasted}
+    for original, copy_box in zip(originals, pasted):
+        assert copy_box.id != original.id
+        assert copy_box.text == original.text
+        assert copy_box.x == pytest.approx(original.x + 24.0)
+        assert copy_box.y == pytest.approx(original.y + 24.0)
+        assert copy_box.font_size == pytest.approx(original.font_size)
+        assert copy_box.bold is True
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(before_index).text() == "Add Text Boxes"
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert len(win.project.text_boxes) == 3
+    win.undo_stack.redo()
+    ui_app.processEvents()
+    assert len(win.project.text_boxes) == 6
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert len(win.project.text_boxes) == 3
+
+    # Clicking a member of a multi-selection without dragging collapses it.
+    click_box(a_id)
+    assert canvas.selected_text_ids == {a_id}
+
+    # Delete removes every selected box in one undoable command.
+    canvas.select_text(a_id)
+    canvas.select_text(b_id, additive=True)
+    canvas.select_text(c_id, additive=True)
+    ui_app.processEvents()
+    before_index = win.undo_stack.index()
+    QTest.keyClick(canvas, Qt.Key.Key_Delete)
+    ui_app.processEvents()
+    assert win.project.text_boxes == []
+    assert win.undo_stack.index() == before_index + 1
+    assert win.undo_stack.command(before_index).text() == "Delete Text Boxes"
+    win.undo_stack.undo()
+    ui_app.processEvents()
+    assert [tb.text for tb in win.project.text_boxes] == ["A", "B", "C"]
+
+
 def test_crop_mode_pan_wheel_outside_commit_and_reset(ui_app, window):
     win = window
     canvas = win.canvas

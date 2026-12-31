@@ -1237,10 +1237,14 @@ class InspectorPanel(QWidget):
     def _refresh_text_tab(self) -> None:
         c = self.canvas
         assert c is not None
+        boxes = c.selected_textboxes()
         tb = c.selected_textbox()
         has = tb is not None
         self.text_controls.setEnabled(has)
         self.text_hint.setVisible(not has)
+        self.delete_text_btn.setText(
+            "Delete Text Boxes" if len(boxes) > 1 else "Delete Text Box"
+        )
         if tb is None:
             return
 

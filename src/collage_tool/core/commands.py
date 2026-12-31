@@ -441,6 +441,29 @@ def do_add_textbox(
     return pushed
 
 
+def do_add_textboxes(
+    stack: QUndoStack,
+    project: Project,
+    textboxes: list[TextBox] | tuple[TextBox, ...],
+    *,
+    on_applied: CommandCallback | None = None,
+) -> bool:
+    """Append several text boxes in one undoable command."""
+    boxes = list(textboxes)
+    if not boxes:
+        return False
+    label = "Add Text Box" if len(boxes) == 1 else "Add Text Boxes"
+    pushed, _ = push_snapshot(
+        stack,
+        project,
+        AddTextBoxCommand,
+        lambda: project.text_boxes.extend(boxes),
+        text=label,
+        on_applied=on_applied,
+    )
+    return pushed
+
+
 def do_remove_textbox(
     stack: QUndoStack,
     project: Project,
@@ -457,6 +480,39 @@ def do_remove_textbox(
 
     pushed, _ = push_snapshot(
         stack, project, RemoveTextBoxCommand, mutate, on_applied=on_applied
+    )
+    return pushed
+
+
+def do_remove_textboxes(
+    stack: QUndoStack,
+    project: Project,
+    text_ids: list[str] | tuple[str, ...] | set[str],
+    *,
+    on_applied: CommandCallback | None = None,
+) -> bool:
+    """Remove several text boxes in one undoable command."""
+    ids = list(dict.fromkeys(str(tid) for tid in text_ids))
+    if not ids:
+        return False
+
+    def mutate() -> bool:
+        changed = False
+        for tid in ids:
+            box = project.find_textbox(tid)
+            if box is not None:
+                project.text_boxes.remove(box)
+                changed = True
+        return changed
+
+    label = "Delete Text Box" if len(ids) == 1 else "Delete Text Boxes"
+    pushed, _ = push_snapshot(
+        stack,
+        project,
+        RemoveTextBoxCommand,
+        mutate,
+        text=label,
+        on_applied=on_applied,
     )
     return pushed
 
@@ -504,6 +560,47 @@ def do_edit_textbox(
         before,
         after,
         text=label,
+        on_applied=on_applied,
+        merge_key=merge_key,
+    )
+    stack.push(command)
+    return True
+
+
+def do_edit_textboxes(
+    stack: QUndoStack,
+    project: Project,
+    text_ids: list[str] | tuple[str, ...] | set[str],
+    changes: dict[str, Any],
+    *,
+    label: str | None = None,
+    merge_key: str | None = None,
+    on_applied: CommandCallback | None = None,
+) -> bool:
+    """Apply the same ``changes`` to several text boxes in one undoable command."""
+    ids = list(dict.fromkeys(str(tid) for tid in text_ids))
+    if not ids:
+        return False
+    before = snapshot(project)
+    changed = False
+    for tid in ids:
+        box = project.find_textbox(tid)
+        if box is None:
+            continue
+        for name, value in changes.items():
+            if name in models.TextBoxFields and name != "id":
+                setattr(box, name, value)
+        changed = True
+    if not changed:
+        return False
+    after = snapshot(project)
+    if before == after:
+        return False
+    command = EditTextBoxCommand(
+        project,
+        before,
+        after,
+        text=label or "Edit Text Boxes",
         on_applied=on_applied,
         merge_key=merge_key,
     )
