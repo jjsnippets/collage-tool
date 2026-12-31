@@ -31,6 +31,8 @@ from collage_tool.media import importer  # noqa: E402
 from collage_tool.rendering.exporter import ExportOptions  # noqa: E402
 from collage_tool.ui.export_dialog import (  # noqa: E402
     ExportDialog,
+    format_eta,
+    format_progress_eta,
     load_export_dir,
 )
 from collage_tool.ui.inspector import CroppedVideoPreview  # noqa: E402
@@ -1324,6 +1326,7 @@ def test_export_dialog_runs_and_reports_progress(ui_app, window, tmp_path):
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert dialog.progress_bar.value() == dialog.progress_bar.maximum()
     assert dialog.progress_bar.maximum() == EXPORT_FRAME_COUNT
+    assert dialog.progress_bar.text() == "100% (0 min 00 sec)"
     assert not (out_dir / "1.mp4").exists()
     assert (out_dir / "2.mp4").is_file()
     assert dialog.written_files == [out_dir / "2.mp4"]
@@ -1441,6 +1444,41 @@ def test_export_dialog_folder_clickable_and_main_window_default(
     win.export_videos()
     assert captured["output_dir"] == chosen
     assert f"Exported 1 page to {chosen}" in win.status_label.text()
+
+
+def test_export_progress_shows_eta(ui_app, window, tmp_path, monkeypatch):
+    win = window
+    import collage_tool.ui.export_dialog as export_dialog_mod
+
+    out_dir = tmp_path / "eta_out"
+    options = ExportOptions(
+        output_dir=out_dir,
+        frame_count=5,
+        crf=EXPORT_CRF,
+        preset=EXPORT_PRESET,
+    )
+    dialog = ExportDialog(
+        win.project, win.project_dir, out_dir, options=options, parent=win, auto_start=False
+    )
+    assert format_eta(65) == "1 min 05 sec"
+    assert format_progress_eta(25, 65) == "25% (1 min 05 sec)"
+    assert dialog.progress_bar.format() == "0% (0 min 00 sec)"
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(export_dialog_mod.time, "monotonic", lambda: clock["now"])
+    dialog._export_started_at = 100.0
+    clock["now"] = 110.0
+    dialog._on_progress(0, 1, 2)
+    assert dialog.progress_bar.format() == "10% (1 min 30 sec)"
+    assert dialog.progress_bar.text() == "10% (1 min 30 sec)"
+
+    clock["now"] = 190.0
+    dialog._on_progress(1, 4, 2)
+    assert dialog.progress_bar.format() == "90% (0 min 10 sec)"
+
+    dialog._on_completed()
+    assert dialog.progress_bar.format() == "100% (0 min 00 sec)"
+    dialog.close()
 
 
 def test_describe_asset_image_and_video(tmp_path):

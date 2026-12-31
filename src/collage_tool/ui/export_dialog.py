@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer
@@ -87,6 +88,17 @@ def save_export_dir(project_dir: str | Path, output_dir: str | Path) -> None:
     settings.sync()
 
 
+def format_eta(seconds: float) -> str:
+    total_seconds = max(0, int(round(float(seconds))))
+    minutes, secs = divmod(total_seconds, 60)
+    return f"{minutes} min {secs:02d} sec"
+
+
+def format_progress_eta(percent: int, remaining_seconds: float) -> str:
+    clamped = max(0, min(100, int(percent)))
+    return f"{clamped}% ({format_eta(remaining_seconds)})"
+
+
 class ExportDialog(QDialog):
     """Choose pages (all by default), then run :class:`ExportWorker`."""
 
@@ -129,6 +141,7 @@ class ExportDialog(QDialog):
         self._finished = False
         self._closing = False
         self._exporting = False
+        self._export_started_at: float | None = None
         self.written_files: list[Path] = []
         self.worker: ExportWorker | None = None
 
@@ -204,6 +217,7 @@ class ExportDialog(QDialog):
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setRange(0, max(1, len(initial_pages) * self._frames))
         self.progress_bar.setValue(0)
+        self.progress_bar.setFormat(format_progress_eta(0, 0))
         self.progress_bar.setTextVisible(True)
         layout.addWidget(self.progress_bar)
 
@@ -366,8 +380,10 @@ class ExportDialog(QDialog):
         self._panel_count = len(pages)
         self._exporting = True
         self.options.pages = tuple(pages)
+        self._export_started_at = time.monotonic()
         self.progress_bar.setRange(0, self._panel_count * self._frames)
         self.progress_bar.setValue(0)
+        self.progress_bar.setFormat(format_progress_eta(0, 0))
         self.page_list.setEnabled(False)
         self.select_all_btn.setEnabled(False)
         self.select_none_btn.setEnabled(False)
@@ -419,7 +435,20 @@ class ExportDialog(QDialog):
             f"Frame {frame} / {self._frames}"
         )
         self.progress_bar.setRange(0, total)
-        self.progress_bar.setValue(min(total, ordinal * self._frames + frame))
+        value = min(total, ordinal * self._frames + frame)
+        self.progress_bar.setValue(value)
+        self._update_progress_eta(value, total)
+
+    def _update_progress_eta(self, value: int, total: int) -> None:
+        total = max(1, int(total))
+        value = max(0, min(total, int(value)))
+        percent = int(value * 100 / total)
+        remaining = 0.0
+        if 0 < value < total and self._export_started_at is not None:
+            elapsed = max(0.0, time.monotonic() - self._export_started_at)
+            if elapsed > 0:
+                remaining = elapsed * (total - value) / value
+        self.progress_bar.setFormat(format_progress_eta(percent, remaining))
 
     def _on_panel_finished(self, page_index: int, path: str) -> None:
         self.written_files.append(Path(path))
@@ -434,6 +463,7 @@ class ExportDialog(QDialog):
         self._finished = True
         self._exporting = False
         self.progress_bar.setValue(self.progress_bar.maximum())
+        self.progress_bar.setFormat(format_progress_eta(100, 0))
         count = len(self.written_files) or self._panel_count
         self.status_label.setText(
             f"Exported {self._page_count_text(count)} to {self.output_dir}"

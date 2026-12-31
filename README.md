@@ -83,7 +83,7 @@ Open File → Export Videos (`Ctrl+E`) to open the export dialog first. The dest
 - 4:5 output at the chosen quality, 30 fps, exactly 150 frames (5.0 seconds); pages without video still export a 5-second clip.
 - H.264 (`libx264`), `yuv420p`, CRF 18, `-movflags +faststart`, no audio.
 - Editor-only overlays (guides, selection highlights, empty cell outlines, page labels) are never rendered; empty cells show the canvas background.
-- Each page is written to `N.mp4.tmp` and renamed to `N.mp4` only after FFmpeg exits successfully, so cancelling leaves earlier exports intact. The progress dialog shows the current page and frame and can cancel active FFmpeg work.
+- Each page is written to `N.mp4.tmp` and renamed to `N.mp4` only after FFmpeg exits successfully, so cancelling leaves earlier exports intact. The progress dialog shows the current page and frame, a percentage with a remaining-time estimate (`xx% (x min xx sec)`), and can cancel active FFmpeg work.
 
 ## Tests
 
