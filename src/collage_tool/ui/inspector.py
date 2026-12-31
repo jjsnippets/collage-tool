@@ -418,9 +418,17 @@ class InspectorPanel(QWidget):
             )
         else:
             grid_line = "No cells fit at this size (Columns = 0)."
+        photo_count = 0
+        video_count = 0
+        for region in render.iter_media_regions(p):
+            if region.media_type == "video":
+                video_count += 1
+            else:
+                photo_count += 1
         self.project_info.setText(
             f"<b>{p.name or 'Untitled'}</b><br>"
             f"Pages (P): {p.pages}  ·  Rows (R): {p.rows}  ·  Header: {p.header_reserve * 100:.0f}%<br>"
+            f"Photos: {photo_count}  ·  Videos: {video_count}<br>"
             f"{grid_line}"
         )
         self.background_field.set_color(p.background_hex)

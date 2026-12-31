@@ -292,6 +292,13 @@ def test_main_window_loads_and_renders_canvas(ui_app, window):
 
     # Canvas settings tab.
     win.inspector.show_tab("canvas")
+    assert "Photos: 1" in win.inspector.project_info.text()
+    assert "Videos: 0" in win.inspector.project_info.text()
+    models.set_media_on_target(win.project, (1, 0, 1, 0), "photo2.png", "image")
+    models.set_media_on_target(win.project, (1, 1, 1, 1), "clip.mp4", "video")
+    win.inspector.refresh()
+    assert "Photos: 2" in win.inspector.project_info.text()
+    assert "Videos: 1" in win.inspector.project_info.text()
     win.inspector.background_field._line.setText("#123456")
     win.inspector.background_field._line.editingFinished.emit()
     ui_app.processEvents()
