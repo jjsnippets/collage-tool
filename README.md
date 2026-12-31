@@ -78,7 +78,7 @@ All media references are relative to the project folder, so the folder stays por
 
 ## Video Export
 
-Open File → Export Videos (`Ctrl+E`) to open the export dialog first. The destination folder appears at the top (defaulting to the project folder and clickable to change), followed by every page with checkboxes (all pages selected by default, with Select All / Select None) and a quality dropdown defaulting to `HD / 1080p (1080 x 1350)` with 4K, 720p, and 480p choices. Each selected page is rendered on a background thread and written using its actual page number (`Page 3` → `3.mp4`, even when exporting only that page):
+Open File → Export Videos (`Ctrl+E`) to open the export dialog first. The destination folder appears at the top (defaulting to the project folder, clickable to change, and remembered per project once chosen), followed by every page with checkboxes (all pages selected by default, with Select All / Select None) and a quality dropdown defaulting to `HD / 1080p (1080 x 1350)` with 4K, 720p, and 480p choices. Each selected page is rendered on a background thread and written using its actual page number (`Page 3` → `3.mp4`, even when exporting only that page):
 
 - 4:5 output at the chosen quality, 30 fps, exactly 150 frames (5.0 seconds); pages without video still export a 5-second clip.
 - H.264 (`libx264`), `yuv420p`, CRF 18, `-movflags +faststart`, no audio.

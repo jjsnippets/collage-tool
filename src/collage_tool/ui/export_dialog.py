@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -29,6 +30,7 @@ from ..rendering.exporter import (
     ExportWorker,
     resolve_export_pages,
 )
+from .startup_dialog import SETTINGS_APP, SETTINGS_ORG
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -37,6 +39,52 @@ from ..rendering.exporter import (
 DIALOG_TITLE = "Export Videos"
 DIALOG_MIN_WIDTH = 520
 PAGE_LIST_MAX_HEIGHT = 150
+EXPORT_DIRS_KEY = "export_dirs"
+
+
+def _read_export_dirs() -> dict[str, str]:
+    settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+    raw = settings.value(EXPORT_DIRS_KEY, "")
+    if isinstance(raw, dict):
+        return {
+            str(key): str(value)
+            for key, value in raw.items()
+            if str(value).strip()
+        }
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        str(key): str(value)
+        for key, value in parsed.items()
+        if str(value).strip()
+    }
+
+
+def _project_export_key(project_dir: str | Path) -> str:
+    return str(Path(project_dir).expanduser().resolve())
+
+
+def load_export_dir(project_dir: str | Path) -> Path | None:
+    """Return the last export folder chosen for this project, if any."""
+    value = _read_export_dirs().get(_project_export_key(project_dir))
+    return Path(value) if value else None
+
+
+def save_export_dir(project_dir: str | Path, output_dir: str | Path) -> None:
+    """Remember the export folder selected for this project."""
+    if not str(output_dir).strip():
+        return
+    mapping = _read_export_dirs()
+    mapping[_project_export_key(project_dir)] = str(Path(output_dir))
+    settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+    settings.setValue(EXPORT_DIRS_KEY, json.dumps(mapping, sort_keys=True))
+    settings.sync()
 
 
 class ExportDialog(QDialog):
@@ -241,6 +289,7 @@ class ExportDialog(QDialog):
         self.output_dir = Path(chosen)
         self.options.output_dir = self.output_dir
         self.output_dir_button.setText(str(self.output_dir))
+        save_export_dir(self.project_dir, self.output_dir)
         self._update_selection_summary()
 
     def selected_pages(self) -> list[int]:

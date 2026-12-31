@@ -29,7 +29,10 @@ from collage_tool.core.grid_math import cell_rect, compute_grid  # noqa: E402
 from collage_tool.core.models import Cell, Project  # noqa: E402
 from collage_tool.media import importer  # noqa: E402
 from collage_tool.rendering.exporter import ExportOptions  # noqa: E402
-from collage_tool.ui.export_dialog import ExportDialog  # noqa: E402
+from collage_tool.ui.export_dialog import (  # noqa: E402
+    ExportDialog,
+    load_export_dir,
+)
 from collage_tool.ui.inspector import CroppedVideoPreview  # noqa: E402
 from collage_tool.ui.main_window import MainWindow, ToolbarSeparator  # noqa: E402
 from collage_tool.ui.startup_dialog import (  # noqa: E402
@@ -1382,17 +1385,7 @@ def test_export_dialog_folder_clickable_and_main_window_default(
     )
     assert dialog.output_dir == win.project_dir
     assert dialog.output_dir_button.text() == str(win.project_dir)
-    chosen = tmp_path / "changed_out"
-    monkeypatch.setattr(
-        export_dialog_mod.QFileDialog,
-        "getExistingDirectory",
-        staticmethod(lambda *args, **kwargs: str(chosen)),
-    )
-    dialog.output_dir_button.click()
-    assert dialog.output_dir == chosen
-    assert dialog.options.output_dir == chosen
-    assert dialog.output_dir_button.text() == str(chosen)
-    dialog.close()
+    assert load_export_dir(win.project_dir) is None
 
     captured: dict[str, Path] = {}
 
@@ -1430,6 +1423,24 @@ def test_export_dialog_folder_clickable_and_main_window_default(
     assert captured["auto_start"] is False
     assert f"Exported 1 page to {win.project_dir}" in win.status_label.text()
     assert not (win.project_dir / "export").exists()
+
+    chosen = tmp_path / "changed_out"
+    monkeypatch.setattr(
+        export_dialog_mod.QFileDialog,
+        "getExistingDirectory",
+        staticmethod(lambda *args, **kwargs: str(chosen)),
+    )
+    dialog.output_dir_button.click()
+    assert dialog.output_dir == chosen
+    assert dialog.options.output_dir == chosen
+    assert dialog.output_dir_button.text() == str(chosen)
+    assert load_export_dir(win.project_dir) == chosen
+    dialog.close()
+
+    # Reopening from the main window now defaults to the remembered folder.
+    win.export_videos()
+    assert captured["output_dir"] == chosen
+    assert f"Exported 1 page to {chosen}" in win.status_label.text()
 
 
 def test_describe_asset_image_and_video(tmp_path):

@@ -35,7 +35,7 @@ from ..core.models import MergedRegion, Project, TextBox
 from ..media import importer
 from ..media.cache import MediaCache
 from .canvas_view import CanvasView
-from .export_dialog import ExportDialog
+from .export_dialog import ExportDialog, load_export_dir, save_export_dir
 from .inspector import InspectorPanel
 from .startup_dialog import (
     SETTINGS_APP,
@@ -1345,10 +1345,11 @@ class MainWindow(QMainWindow):
             self.canvas.end_crop_mode(commit=True)
         elif self._crop_tx_before is not None:
             self.commit_crop_edit()
+        output_dir = load_export_dir(self.project_dir) or self.project_dir
         dialog = ExportDialog(
             self.project,
             self.project_dir,
-            self.project_dir,
+            output_dir,
             parent=self,
             auto_start=False,
         )
@@ -1357,6 +1358,7 @@ class MainWindow(QMainWindow):
             count = len(dialog.written_files) or self.project.pages
             noun = "page" if count == 1 else "pages"
             out_dir = dialog.output_dir
+            save_export_dir(self.project_dir, out_dir)
             self._set_status(f"Exported {count} {noun} to {out_dir}")
 
     # --------------------------------------------------------------- misc
