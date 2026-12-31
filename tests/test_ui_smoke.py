@@ -1133,11 +1133,9 @@ def test_export_dialog_runs_and_reports_progress(ui_app, window, tmp_path):
     # Every page is selected by default; the user can narrow the export set.
     assert dialog.selected_pages() == [0, 1]
     assert dialog.selection_label.text() == "2 of 2 selected"
-    assert "2 pages" in dialog.heading_label.text()
     dialog.select_pages([1])
     assert dialog.selected_pages() == [1]
     assert dialog.selection_label.text() == "1 of 2 selected"
-    assert "1 page" in dialog.heading_label.text()
     dialog.start_export()
     deadline = time.time() + EXPORT_TIMEOUT_SECONDS
     while not dialog._finished and time.time() < deadline:
@@ -1162,6 +1160,10 @@ def test_export_dialog_page_selection_controls(ui_app, window, tmp_path):
     dialog = ExportDialog(
         win.project, win.project_dir, out_dir, parent=win, auto_start=False
     )
+    layout = dialog.layout()
+    assert layout.indexOf(dialog.destination_group) < layout.indexOf(dialog.page_group)
+    assert layout.indexOf(dialog.page_group) < layout.indexOf(dialog.quality_group)
+    assert not hasattr(dialog, "heading_label")
     items = [dialog.page_list.item(i) for i in range(dialog.page_list.count())]
     assert [item.text() for item in items] == ["Page 1", "Page 2"]
     assert dialog.selected_pages() == [0, 1]
@@ -1170,8 +1172,7 @@ def test_export_dialog_page_selection_controls(ui_app, window, tmp_path):
 
     # HD is the default; higher and lower quality options are available.
     assert dialog.selected_quality() == (1080, 1350)
-    assert "HD" in dialog.quality_combo.currentText()
-    assert "1080 × 1350" in dialog.quality_combo.currentText()
+    assert dialog.quality_combo.currentText() == "HD / 1080p (1080 x 1350)"
     labels = [dialog.quality_combo.itemText(i) for i in range(dialog.quality_combo.count())]
     assert any("4K" in label for label in labels)
     assert any("720p" in label for label in labels)
@@ -1216,7 +1217,7 @@ def test_export_dialog_folder_clickable_and_main_window_default(
     dialog.output_dir_button.click()
     assert dialog.output_dir == chosen
     assert dialog.options.output_dir == chosen
-    assert str(chosen) in dialog.heading_label.text()
+    assert dialog.output_dir_button.text() == str(chosen)
     dialog.close()
 
     captured: dict[str, Path] = {}

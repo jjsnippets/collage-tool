@@ -32,7 +32,7 @@ DEFAULT_EXPORT_HEIGHT = 1350
 #: Export quality choices: (label, width, height), all 4:5 like the canvas.
 EXPORT_QUALITY_PRESETS: tuple[tuple[str, int, int], ...] = (
     ("4K (3840 × 4800)", 3840, 4800),
-    ("HD (1080p · 1080 × 1350)", DEFAULT_EXPORT_WIDTH, DEFAULT_EXPORT_HEIGHT),
+    ("HD / 1080p (1080 x 1350)", DEFAULT_EXPORT_WIDTH, DEFAULT_EXPORT_HEIGHT),
     ("720p (720 × 900)", 720, 900),
     ("480p (480 × 600)", 480, 600),
 )

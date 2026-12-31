@@ -90,9 +90,15 @@ class ExportDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
-        self.heading_label = QLabel("", self)
-        self.heading_label.setWordWrap(True)
-        layout.addWidget(self.heading_label)
+        self.destination_group = QGroupBox("Export Folder", self)
+        destination_layout = QHBoxLayout(self.destination_group)
+        self.output_dir_button = QPushButton(str(self.output_dir), self.destination_group)
+        self.output_dir_button.setObjectName("exportFolderButton")
+        self.output_dir_button.setToolTip("Click to choose a different export folder")
+        self.output_dir_button.setAutoDefault(False)
+        self.output_dir_button.clicked.connect(self._choose_output_dir)
+        destination_layout.addWidget(self.output_dir_button, 1)
+        layout.addWidget(self.destination_group)
 
         self.page_group = QGroupBox("Pages to export", self)
         page_layout = QVBoxLayout(self.page_group)
@@ -142,15 +148,6 @@ class ExportDialog(QDialog):
         quality_layout.addWidget(self.quality_combo, 1)
         layout.addWidget(self.quality_group)
 
-        self.destination_group = QGroupBox("Export folder", self)
-        destination_layout = QHBoxLayout(self.destination_group)
-        self.output_dir_button = QPushButton(str(self.output_dir), self.destination_group)
-        self.output_dir_button.setObjectName("exportFolderButton")
-        self.output_dir_button.setToolTip("Click to choose a different export folder")
-        self.output_dir_button.setAutoDefault(False)
-        self.output_dir_button.clicked.connect(self._choose_output_dir)
-        destination_layout.addWidget(self.output_dir_button, 1)
-        layout.addWidget(self.destination_group)
 
         self.status_label = QLabel("", self)
         self.status_label.setWordWrap(True)
@@ -295,9 +292,6 @@ class ExportDialog(QDialog):
         self.selection_label.setText(
             f"{len(pages)} of {max(0, int(self.project.pages))} selected"
         )
-        self.heading_label.setText(
-            f"Export {self._page_count_text(len(pages))} to {self.output_dir}"
-        )
         self.export_btn.setEnabled(bool(pages))
         self.select_all_btn.setEnabled(bool(pages != list(range(self.page_list.count()))))
         self.select_none_btn.setEnabled(bool(pages))
@@ -331,9 +325,6 @@ class ExportDialog(QDialog):
         self.quality_combo.setEnabled(False)
         self.output_dir_button.setEnabled(False)
         self.export_btn.setEnabled(False)
-        self.heading_label.setText(
-            f"Exporting {self._page_count_text(len(pages))} to {self.output_dir}"
-        )
         self.status_label.setText(
             f"Page {pages[0] + 1} of {self.project.pages} — "
             f"Frame 0 / {self._frames}"
